@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: OWASP ZAP baseline scan
-        uses: zaproxy/action-baseline@fcd1e3857c12d98fd73c6b2ccd7973786bcfe656
+        uses: zaproxy/action-baseline@1355148dda559b29fb67296652cf58de654715c6
         with:
           target: ${{ vars.STAGING_URL }}
           fail_action: true
