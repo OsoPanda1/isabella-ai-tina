@@ -83,7 +83,7 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
   try{
     try {
       leaseClaimed=await claimUserCheckoutLease({
-        tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey,leaseSeconds:1860,
+        tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey,leaseSeconds:2160,
       });
     } catch {
       throw new SubscriptionServiceError("BILLING_CHECKOUT_LEASE_UNAVAILABLE",503);
