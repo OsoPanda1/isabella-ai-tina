@@ -112,7 +112,7 @@ export async function createStripeSubscriptionCheckout(input: {
       automatic_tax: { enabled: cfg.STRIPE_AUTOMATIC_TAX_ENABLED === true },
       tax_id_collection: { enabled: true },
       payment_method_collection: "always",
-      expires_at: Math.floor(Date.now() / 1000) + 1800,
+      expires_at: Math.floor(Date.now() / 1000) + 2100,
       success_url: base.origin + "/billing?session_id={CHECKOUT_SESSION_ID}&checkout=success",
       cancel_url: base.origin + "/billing?checkout=cancelled",
     }, { idempotencyKey: input.idempotencyKey });
