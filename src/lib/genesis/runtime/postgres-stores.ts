@@ -1,6 +1,6 @@
 import { randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { canonicalJson, type AuditEvent, type DurableAuditSink, type Permit, type PermitStore } from "./action-boundary";
+import { canonicalJson, sha256, type AuditEvent, type DurableAuditSink, type Permit, type PermitStore } from "./action-boundary";
 type PermitRow={id:string;action_hash:string;policy_hash:string;policy_epoch:string|number;premises_hash:string;subject:string;issued_at:Date;expires_at:Date;nonce:string;signature:string;consumed_at:Date|null;revoked_at:Date|null};
 const unsignedPermit=(p:Permit)=>({id:p.id,actionHash:p.actionHash,policyHash:p.policyHash,policyEpoch:p.policyEpoch,premisesHash:p.premisesHash,subject:p.subject,issuedAt:p.issuedAt,expiresAt:p.expiresAt,nonce:p.nonce});
 function rowToPermit(r:PermitRow):Permit{return {id:r.id,actionHash:r.action_hash,policyHash:r.policy_hash,policyEpoch:Number(r.policy_epoch),premisesHash:r.premises_hash,subject:r.subject,issuedAt:r.issued_at.getTime(),expiresAt:r.expires_at.getTime(),nonce:r.nonce,signature:r.signature}}
@@ -39,5 +39,4 @@ export class PostgresAuditSink implements DurableAuditSink{
   }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error}finally{client.release()}
  }
 }
-import { sha256 } from "./action-boundary";
 function createEventHash(event:Omit<AuditEvent,"eventHash">):string{return sha256(canonicalJson(event))}
