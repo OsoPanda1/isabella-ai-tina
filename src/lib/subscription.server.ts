@@ -67,7 +67,7 @@ export const ISABELLA_PLANS: IsabellaPlan[] = [
     dailyImages: 40,
     dailyVoiceSeconds: 1800,
     maxAgentSessions: 3,
-    stripePriceEnv: "STRIPE_PRICE_PLUS",
+    stripePriceEnv: "STRIPE_PRICE_PLUS_MONTHLY",
     features: [
       "Cuotas ampliadas",
       "Gemini Flash federado",
@@ -267,17 +267,7 @@ export async function consumeUsage(
   return decision(plan, result.usage, result.allowed, capability);
 }
 
-export function buildCheckoutUrl(planId: IsabellaPlanId, userId: string): string {
-  const plan = planById(planId);
-  const baseUrl =
-    process.env.BILLING_CHECKOUT_BASE_URL || process.env.PUBLIC_APP_URL || "http://localhost:3000";
-  const priceEnv = plan.stripePriceEnv ? process.env[plan.stripePriceEnv] : undefined;
-  if (process.env.STRIPE_SECRET_KEY) {
-    const url = new URL("/api/v1/billing/checkout/provider", baseUrl);
-    url.searchParams.set("plan", plan.id);
-    url.searchParams.set("user", stableUserId(userId));
-    if (priceEnv) url.searchParams.set("price", priceEnv);
-    return url.toString();
-  }
-  return `${baseUrl.replace(/\/$/, "")}/billing/contact?plan=${encodeURIComponent(plan.id)}`;
+/** Deprecated compatibility helper: checkout must begin at the consent-controlled billing page. */
+export function buildCheckoutUrl(_planId: IsabellaPlanId, _userId: string): string {
+  return "/billing";
 }
