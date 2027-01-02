@@ -8,20 +8,6 @@ import { claimWebhookEvent, markWebhookFailed, markWebhookProcessed } from "../e
 import { createHash } from "node:crypto";
 
 type StripeClient = Stripe | null;
-export interface BillingAmount {
-  label: string;
-  amountCents: number;
-  envVar: string;
-}
-
-export const STRIPE_CATALOG: Record<"plus" | "premium" | "devs" | "vip" | "enterprise", BillingAmount> = {
-  plus: { label: "Isabella Plus", amountCents: 2300, envVar: "STRIPE_PRICE_PLUS_MONTHLY" },
-  premium: { label: "Isabella Devs (legacy alias)", amountCents: 2875, envVar: "STRIPE_PRICE_DEVS_MONTHLY" },
-  devs: { label: "Isabella Devs", amountCents: 2875, envVar: "STRIPE_PRICE_DEVS_MONTHLY" },
-  vip: { label: "Isabella VIP", amountCents: 11500, envVar: "STRIPE_PRICE_VIP_MONTHLY" },
-  enterprise: { label: "Isabella Enterprise (per seat)", amountCents: 14375, envVar: "STRIPE_PRICE_ENTERPRISE_MONTHLY" },
-};
-
 let stripeClient: StripeClient = null;
 
 export function getStripe(): StripeClient {
