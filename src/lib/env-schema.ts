@@ -257,6 +257,7 @@ export const envSchema = z
     BILLING_NOTIFICATION_WEBHOOK_URL: optionalUrl(),
     BILLING_NOTIFICATION_WEBHOOK_SECRET: optionalMinString(32),
     BILLING_CRON_TOKEN: optionalMinString(32),
+    BILLING_LEGAL_REVIEW_APPROVED: bool(false),
     ISABELLA_PAYOUT_CIRCUIT_CERTIFIED: bool(false),
     // --- CONNECTOR WEBHOOKS (firma verificada de proveedores) ---
     GITHUB_WEBHOOK_SECRET: optionalMinString(16),
@@ -489,6 +490,7 @@ export const ENV_VAR_CATALOG: EnvVarDescriptor[] = [
   { name: "BILLING_NOTIFICATION_WEBHOOK_URL", visibility: "secret", required: [], forbidden: [], provider: "self", criticality: "CRITICAL" },
   { name: "BILLING_NOTIFICATION_WEBHOOK_SECRET", visibility: "secret", required: [], forbidden: [], provider: "self", criticality: "CRITICAL" },
   { name: "BILLING_CRON_TOKEN", visibility: "secret", required: [], forbidden: [], provider: "self", criticality: "CRITICAL" },
+  { name: "BILLING_LEGAL_REVIEW_APPROVED", visibility: "public", required: [], forbidden: [], provider: "self", criticality: "CRITICAL", description: "Release-manager approval after Mexican counsel reviews the final public terms and privacy notice." },
   {
     name: "AUTH_DEV_SESSION_ENABLED",
     visibility: "public",
