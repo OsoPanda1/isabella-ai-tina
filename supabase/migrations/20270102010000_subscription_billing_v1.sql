@@ -30,7 +30,7 @@ CREATE INDEX IF NOT EXISTS isabella_subscription_consents_audit_idx ON isabella_
 
 CREATE TABLE IF NOT EXISTS isabella_billing_renewal_notices (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id text NOT NULL,user_id text NOT NULL,stripe_subscription_id text NOT NULL,
- period_end timestamptz NOT NULL,status text NOT NULL CHECK(status IN ('pending','sent','failed')),
+ period_end timestamptz NOT NULL,status text NOT NULL CHECK(status IN ('pending','sent','failed','cancel_pending','cancelled')),
  attempts integer NOT NULL DEFAULT 0 CHECK(attempts>=0),last_error text,created_at timestamptz NOT NULL DEFAULT now(),
  updated_at timestamptz NOT NULL DEFAULT now(),sent_at timestamptz,UNIQUE(stripe_subscription_id,period_end)
 );
