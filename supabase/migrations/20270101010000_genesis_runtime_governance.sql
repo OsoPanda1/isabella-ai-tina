@@ -27,9 +27,31 @@ CREATE TABLE IF NOT EXISTS genesis_outbox (
 );
 CREATE INDEX IF NOT EXISTS genesis_outbox_dispatch_idx ON genesis_outbox(state,next_attempt_at) WHERE state IN('PENDING','RETRYABLE');
 
--- No client-role policies are granted here. Access is denied by default until the
--- canonical tenant-scoped server policy is reviewed and installed.
+-- Tenant isolation is enforced in PostgreSQL, including for the table owner.
+-- Application connections must use a non-superuser role and set app.tenant_id
+-- transaction-locally before touching these tables.
 ALTER TABLE genesis_action_permits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_action_permits FORCE ROW LEVEL SECURITY;
 ALTER TABLE genesis_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_audit_events FORCE ROW LEVEL SECURITY;
 ALTER TABLE genesis_memory_lineage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_memory_lineage FORCE ROW LEVEL SECURITY;
 ALTER TABLE genesis_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_outbox FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS genesis_action_permits_tenant_isolation ON genesis_action_permits;
+CREATE POLICY genesis_action_permits_tenant_isolation ON genesis_action_permits
+ USING (tenant_id = current_setting('app.tenant_id', true))
+ WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+DROP POLICY IF EXISTS genesis_audit_events_tenant_isolation ON genesis_audit_events;
+CREATE POLICY genesis_audit_events_tenant_isolation ON genesis_audit_events
+ USING (tenant_id = current_setting('app.tenant_id', true))
+ WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+DROP POLICY IF EXISTS genesis_memory_lineage_tenant_isolation ON genesis_memory_lineage;
+CREATE POLICY genesis_memory_lineage_tenant_isolation ON genesis_memory_lineage
+ USING (tenant_id = current_setting('app.tenant_id', true))
+ WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+DROP POLICY IF EXISTS genesis_outbox_tenant_isolation ON genesis_outbox;
+CREATE POLICY genesis_outbox_tenant_isolation ON genesis_outbox
+ USING (tenant_id = current_setting('app.tenant_id', true))
+ WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
