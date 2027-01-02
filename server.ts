@@ -902,7 +902,9 @@ app.post(
     }
     const result = await handleStripeWebhook(raw, signature);
     if (!result.received) {
-      return res.status(400).json({ ok: false, error: result.error });
+      // Stripe retries 5xx responses. Only a bad signature is a permanent 4xx.
+      const status = result.error === "webhook_signature_invalid" ? 400 : 503;
+      return res.status(status).json({ ok: false, error: result.error });
     }
     return res.json({ received: true });
   },
