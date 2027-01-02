@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS isabella_subscriptions (
 );
 CREATE INDEX IF NOT EXISTS isabella_subscriptions_tenant_user_idx ON isabella_subscriptions(tenant_id,user_id,updated_at DESC);
 CREATE INDEX IF NOT EXISTS isabella_subscriptions_renewal_idx ON isabella_subscriptions(status,current_period_end) WHERE status IN ('active','trialing') AND cancel_at_period_end=false;
-CREATE UNIQUE INDEX IF NOT EXISTS isabella_one_open_subscription_per_user ON isabella_subscriptions(tenant_id,user_id) WHERE status IN ('active','trialing','past_due','unpaid','incomplete');
+CREATE UNIQUE INDEX IF NOT EXISTS isabella_one_open_subscription_per_user ON isabella_subscriptions(tenant_id,user_id) WHERE status IN ('active','trialing','past_due','incomplete');
 
 CREATE TABLE IF NOT EXISTS isabella_subscription_consents (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id text NOT NULL,user_id text NOT NULL,
