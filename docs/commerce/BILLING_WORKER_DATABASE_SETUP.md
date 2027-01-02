@@ -33,7 +33,7 @@ Configurar en Vercel, en los entornos de prueba y producción que correspondan:
 
 - BILLING_WORKER_DATABASE_URL: conexión TLS a la misma base de datos, autenticada como isabella_billing_worker_login.
 - DATABASE_URL: conexión normal del runtime; no debe pertenecer al rol de worker.
-- BILLING_CRON_TOKEN: secreto aleatorio de al menos 32 caracteres.
+- CRON_SECRET: secreto aleatorio de al menos 32 caracteres (Vercel lo enviará como Authorization: Bearer). BILLING_CRON_TOKEN puede mantenerse como fallback local; si configuras ambos, usa el mismo valor.
 - RESEND_API_KEY y BILLING_FROM_EMAIL: cuenta de correo válida, con dominio/remitente verificado, o proveedor alternativo que entregue el aviso y verifique la firma HMAC.
 - BILLING_CHECKOUT_BASE_URL: origen HTTPS del sitio público.
 - Stripe Price IDs para Plus, Devs y VIP en los tres intervalos; STRIPE_SECRET_KEY y el secreto específico del endpoint webhook.
