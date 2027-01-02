@@ -10,6 +10,7 @@ Ejecutar, en orden, desde el pipeline de migraciones autorizado:
 1. supabase/migrations/20270102010000_subscription_billing_v1.sql
 2. supabase/migrations/20270102020000_billing_open_subscription_index.sql
 3. supabase/migrations/20270102030000_subscription_checkout_leases.sql
+4. supabase/migrations/20270102040000_renewal_notice_fail_closed.sql
 
 La identidad de migración debe poder crear roles y conceder permisos. No utilizar la URL de migración para el runtime web ni para el worker.
 
@@ -46,7 +47,7 @@ No pegar credenciales en pull requests, logs, documentación ni comandos que que
 
 1. Verificar que la aplicación web no puede ejecutar SET ROLE isabella_billing_worker, leer registros de otros tenants ni modificar suscripciones.
 2. Verificar que el login del worker puede cambiar al rol restringido, leer suscripciones para preparar avisos e insertar/actualizar la cola, y no puede modificar isabella_subscriptions ni realizar operaciones de propietario.
-3. Ejecutar el endpoint protegido de avisos con el token en staging. Confirmar la llegada de un correo de prueba a un buzón controlado y validar importe, moneda, fecha y enlace de cancelación. Comprobar que la deduplicación impide un envío repetido.
+3. Ejecutar el endpoint protegido de avisos con CRON_SECRET en staging. Vercel envía el valor como Authorization: Bearer y no reintenta automáticamente una invocación fallida; verificar los logs y ejecutar una repetición controlada cuando sea necesario. Confirmar la llegada de un correo de prueba a un buzón controlado y validar importe, moneda, fecha y enlace de cancelación. Comprobar que la deduplicación impide un envío repetido.
 4. Simular fallos de proveedor, timeout, intento pendiente obsoleto, reintento y entrega recuperada. Confirmar que el estado del aviso se recupera sin duplicar el cobro ni registrar envío antes de la aceptación del proveedor.
 5. Ejecutar CI completa en el SHA release candidate: typecheck, lint, pruebas unitarias, pruebas de integración PostgreSQL, aislamiento con dos tenants, webhooks Stripe test mode y build de producción.
 6. En Stripe test mode, comprobar contratación mensual/trimestral/anual, pago fallido, recuperación, renovación, cancelación al final del período, reentrega del mismo webhook, eventos desordenados y suscripción vencida.
