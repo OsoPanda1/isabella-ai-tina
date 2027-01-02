@@ -295,8 +295,8 @@ export const Route = createFileRoute("/api/billing")({
 
           // 1. CHECKOUT CREATION (STRIPE)
           if (action === "checkout") {
-            // Legacy endpoint used dynamic price_data and did not require a canonical
-            // subscription consent record. Fail closed; new checkout is /api/v1/billing/checkout.
+            // Retired endpoint had no canonical interval or consent record.
+            // Fail closed; use /api/v1/billing/checkout.
             return new Response(
               JSON.stringify({ error: "LEGACY_BILLING_CHECKOUT_DEPRECATED", message: "Use the canonical subscription checkout flow." }),
               { status: 410, headers },
