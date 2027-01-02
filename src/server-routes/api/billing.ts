@@ -180,7 +180,7 @@ export const Route = createFileRoute("/api/billing")({
 
         if (action === "renewal-notices") {
           const expected = config().BILLING_CRON_TOKEN;
-          const supplied = (request.headers.get("authorization") ?? "").replace(/^Bearer\\s+/i, "");
+          const supplied = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
           const expectedBytes = Buffer.from(expected ?? "", "utf8");
           const suppliedBytes = Buffer.from(supplied, "utf8");
           if (!expected || expectedBytes.length !== suppliedBytes.length || !nodeCrypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
