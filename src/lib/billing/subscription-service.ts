@@ -34,18 +34,55 @@ function productionLike():boolean {
   const cfg=config();
   return cfg.NODE_ENV==="production"||cfg.ISABELLA_RUNTIME_MODE==="production"||cfg.ISABELLA_RUNTIME_MODE==="staging";
 }
-export function subscriptionCheckoutReadiness(planId:CanonicalPlanId,interval:BillingInterval):{ready:boolean;code?:string}{
-  const plan=getSubscriptionPlan(planId);
-  if(!plan.checkoutEnabled||!isPaidPlan(planId))return {ready:false,code:"PLAN_REQUIRES_COMMERCIAL_ACTIVATION"};
-  const price=getIntervalPrice(planId,interval);
-  if(!price?.envVar)return {ready:false,code:"PRICE_NOT_CONFIGURED"};
-  const cfg=config();
-  if(!String(cfg[price.envVar as keyof typeof cfg]??"").trim())return {ready:false,code:"STRIPE_PRICE_NOT_CONFIGURED"};
-  if(!cfg.STRIPE_SECRET_KEY||!cfg.STRIPE_WEBHOOK_SECRET)return {ready:false,code:"STRIPE_NOT_CONFIGURED"};
-  if(productionLike()&&(!cfg.STRIPE_AUTOMATIC_TAX_ENABLED||!cfg.RESEND_API_KEY||!isValidEmail(cfg.BILLING_FROM_EMAIL)||!(cfg.CRON_SECRET||cfg.BILLING_CRON_TOKEN)||!cfg.BILLING_WORKER_DATABASE_URL||!cfg.BILLING_LEGAL_REVIEW_APPROVED))
-    return {ready:false,code:"BILLING_COMPLIANCE_GATES_NOT_CONFIGURED"};
-  if(!cfg.DATABASE_URL)return {ready:false,code:"BILLING_DATABASE_NOT_CONFIGURED"};
-  return {ready:true};
+export function subscriptionCheckoutReadiness(
+  planId: CanonicalPlanId,
+  interval: BillingInterval,
+): { ready: boolean; code?: string } {
+  const plan = getSubscriptionPlan(planId);
+  if (!plan.checkoutEnabled || !isPaidPlan(planId)) {
+    return { ready: false, code: "PLAN_REQUIRES_COMMERCIAL_ACTIVATION" };
+  }
+
+  const price = getIntervalPrice(planId, interval);
+  if (!price?.envVar) return { ready: false, code: "PRICE_NOT_CONFIGURED" };
+
+  const cfg = config();
+  if (!String(cfg[price.envVar as keyof typeof cfg] ?? "").trim()) {
+    return { ready: false, code: "STRIPE_PRICE_NOT_CONFIGURED" };
+  }
+  if (!cfg.STRIPE_SECRET_KEY || !cfg.STRIPE_WEBHOOK_SECRET) {
+    return { ready: false, code: "STRIPE_NOT_CONFIGURED" };
+  }
+  if (!cfg.DATABASE_URL) {
+    return { ready: false, code: "BILLING_DATABASE_NOT_CONFIGURED" };
+  }
+
+  const productionRelease =
+    cfg.ISABELLA_RUNTIME_MODE === "production" ||
+    (cfg.NODE_ENV === "production" && cfg.ISABELLA_RUNTIME_MODE !== "staging");
+
+  // Preview/staging must still have tax and reliable renewal-notice processing,
+  // but it can use Stripe test credentials before the final legal approval.
+  // Production never accepts a test Stripe key or bypasses legal sign-off.
+  const complianceInfrastructureReady =
+    cfg.STRIPE_AUTOMATIC_TAX_ENABLED === true &&
+    Boolean(cfg.RESEND_API_KEY) &&
+    isValidEmail(cfg.BILLING_FROM_EMAIL) &&
+    Boolean(cfg.CRON_SECRET || cfg.BILLING_CRON_TOKEN) &&
+    Boolean(cfg.BILLING_WORKER_DATABASE_URL);
+  if (productionLike() && !complianceInfrastructureReady) {
+    return { ready: false, code: "BILLING_COMPLIANCE_GATES_NOT_CONFIGURED" };
+  }
+  if (productionRelease) {
+    if (!/^(sk|rk)_live_/.test(cfg.STRIPE_SECRET_KEY)) {
+      return { ready: false, code: "STRIPE_LIVE_KEY_REQUIRED" };
+    }
+    if (cfg.BILLING_LEGAL_REVIEW_APPROVED !== true) {
+      return { ready: false, code: "LEGAL_REVIEW_APPROVAL_REQUIRED" };
+    }
+  }
+
+  return { ready: true };
 }
 export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{url:string;sessionId:string;replayed:boolean}>{
   if(!input.tenantId||!input.userId)throw new SubscriptionServiceError("BILLING_IDENTITY_REQUIRED",401);
