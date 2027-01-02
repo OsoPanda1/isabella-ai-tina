@@ -188,7 +188,11 @@ export const Route = createFileRoute("/api/billing")({
           }
           const result = await dispatchDueRenewalNotices();
           headers.set("Cache-Control", "no-store");
-          if (result.blocked) return new Response(JSON.stringify({ ok: false, error: { code: result.blocked, message: "Renewal notices are not configured." } }), { status: 503, headers });
+          if (result.blocked) return new Response(JSON.stringify({
+            ok: false,
+            error: { code: result.blocked, message: "Renewal notice delivery is not fully configured." },
+            attempted: result.attempted, sent: result.sent, failed: result.failed, cancelled: result.cancelled ?? 0,
+          }), { status: 503, headers });
           return new Response(JSON.stringify({ ok: result.failed === 0, ...result }), { status: result.failed ? 502 : 200, headers });
         }
 
