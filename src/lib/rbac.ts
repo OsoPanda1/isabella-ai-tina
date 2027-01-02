@@ -196,6 +196,8 @@ export const PERMISSIONS = {
   "monetization:read": "Consultar estado de monetización",
   "monetization:configure": "Configurar métodos de monetización",
   "monetization:withdraw": "Solicitar retiros",
+  "billing:checkout": "Contratar una suscripción propia con consentimiento recurrente explícito",
+  "billing:cancel": "Cancelar la renovación de la propia suscripción",
   // Sistema / telemetría
   "system:state": "Consultar estado del sistema",
   "system:telemetry": "Consultar telemetría operativa",
@@ -255,6 +257,8 @@ const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     "sandbox:run",
     "monetization:configure",
     "monetization:withdraw",
+    "billing:checkout",
+    "billing:cancel",
     "system:state",
     "system:telemetry",
     "system:execute",
