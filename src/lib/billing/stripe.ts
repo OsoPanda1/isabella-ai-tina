@@ -26,7 +26,7 @@ let stripeClient: StripeClient = null;
 
 export function getStripe(): StripeClient {
   if (stripeClient) return stripeClient;
-  const secret = process.env.STRIPE_SECRET_KEY;
+  const secret = config().STRIPE_SECRET_KEY;
   if (!secret) return null;
   try {
     const StripeModule = nodeRequire("stripe") as unknown as new (
@@ -41,7 +41,7 @@ export function getStripe(): StripeClient {
 }
 
 export function stripeEnabled(): boolean {
-  return Boolean(process.env.STRIPE_SECRET_KEY && getStripe());
+  return Boolean(config().STRIPE_SECRET_KEY && getStripe());
 }
 
 function configuredValue(key: string): string | undefined {
@@ -121,7 +121,6 @@ export async function createStripeSubscriptionCheckout(input: {
       metadata,
       subscription_data: { metadata },
       billing_address_collection: "required",
-      allow_promotion_codes: true,
       automatic_tax: { enabled: cfg.STRIPE_AUTOMATIC_TAX_ENABLED === true },
       tax_id_collection: { enabled: true },
       payment_method_collection: "always",
