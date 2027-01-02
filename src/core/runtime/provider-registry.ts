@@ -70,6 +70,19 @@ function boundedTokens(value: number | undefined): number {
   return value;
 }
 
+// Reuse one SDK client for warm requests. Reinitializing GoogleGenAI for every
+// call adds avoidable allocation and setup overhead; a rotated key invalidates
+// the cached instance automatically. The native SDK timeout bounds hung calls.
+let geminiClient: GoogleGenAI | null = null;
+let geminiClientApiKey: string | null = null;
+function getGeminiClient(apiKey: string): GoogleGenAI {
+  if (!geminiClient || geminiClientApiKey !== apiKey) {
+    geminiClient = new GoogleGenAI({ apiKey, httpOptions: { timeout: 30_000 } });
+    geminiClientApiKey = apiKey;
+  }
+  return geminiClient;
+}
+
 class CognitionIsabellaProvider implements RuntimeProvider {
   readonly name = "isabella-cognition";
   readonly model = "isabella-dual-kernel-v1";
@@ -101,7 +114,7 @@ class CognitionIsabellaProvider implements RuntimeProvider {
 
 class GeminiProvider implements RuntimeProvider {
   readonly name = "gemini";
-  readonly model = "gemini-3.7-flash";
+  readonly model = "gemini-3.8-flash";
   readonly contextWindowLimit = 1000000;
   readonly supportsTools = true;
   readonly requiresApiKey = true;
@@ -118,8 +131,8 @@ class GeminiProvider implements RuntimeProvider {
       };
     }
 
-    const genai = new GoogleGenAI({ apiKey });
     try {
+      const genai = getGeminiClient(apiKey);
       const response = await genai.models.generateContent({
         model: this.model,
         contents: req.messages.map((message) => ({
@@ -135,7 +148,9 @@ class GeminiProvider implements RuntimeProvider {
       const text = response.text?.trim() ?? "";
       return {
         text,
-        tokensUsed: estimateTokens(req, text),
+        tokensUsed: Number.isSafeInteger(response.usageMetadata?.totalTokenCount)
+          ? response.usageMetadata.totalTokenCount!
+          : estimateTokens(req, text),
         model: this.model,
         provider: this.name,
         degraded: false,
