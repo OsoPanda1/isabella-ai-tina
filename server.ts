@@ -439,9 +439,9 @@ async function loadGeminiClient(): Promise<GeminiClient | null> {
   if (!apiKey) return null;
   try {
     const mod = await import("@google/genai");
-    const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string> } }) => GeminiClient }).GoogleGenAI;
+    const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string>; timeout?: number } }) => GeminiClient }).GoogleGenAI;
     if (typeof Ctor !== "function") return null;
-    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 30_000 } });
     return geminiClient;
   } catch {
     geminiClient = null;
@@ -456,7 +456,7 @@ async function tryGeminiInference(params: {
 }): Promise<{ response: GeminiGenerateContentResponse; modelUsed: string } | null> {
   const ai = await loadGeminiClient();
   if (!ai) return null;
-  const modelsToTry = [params.primaryModel || "gemini-3.7-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+  const modelsToTry = [params.primaryModel || "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"];
   let lastError: unknown = null;
   for (const model of modelsToTry) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1678,7 +1678,7 @@ app.post("/api/isabella/process", rateLimit, authenticate, quotaGate("chat"), as
   let engineLabel = "Isabella Sovereign Engine";
   try {
     const geminiResult = await tryGeminiInference({
-      primaryModel: "gemini-3.7-flash",
+      primaryModel: "gemini-3.8-flash",
       contents: `${languageDirectives}\n\nReply as a JSON object with fields: reply, routingDecisions, cognitiveTelemetry, isabellaState. Active preset: ${activePreset}. User says: "${input.slice(0, 2_000)}".`,
       config: {
         systemInstruction: "You are Isabella Villaseñor AI, a Territorial Cognitive Infrastructure. Reply ONLY with valid JSON.",
