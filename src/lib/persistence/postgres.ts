@@ -27,6 +27,11 @@ export function getPgPool(): pg.Pool | null {
       max: 10,
       connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 30000,
+      statement_timeout: 15000,
+      query_timeout: 15000,
+    });
+    pool.on("error", () => {
+      console.error("[Postgres] Idle client error; connection will be replaced.");
     });
     return pool;
   } catch (err) {
@@ -57,7 +62,12 @@ export function getBillingWorkerPool(): pg.Pool | null {
       max: 2,
       connectionTimeoutMillis: 10000,
       idleTimeoutMillis: 30000,
+      statement_timeout: 10000,
+      query_timeout: 10000,
       application_name: "isabella-billing-worker",
+    });
+    billingWorkerPool.on("error", () => {
+      console.error("[Postgres] Billing worker connection error; connection will be replaced.");
     });
     return billingWorkerPool;
   } catch (err) {
