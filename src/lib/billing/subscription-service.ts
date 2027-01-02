@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import { config } from "../config";
 import { billingRequestHash } from "../billing-guard";
@@ -5,6 +6,15 @@ import { reserveCheckoutIdempotency, completeCheckoutIdempotency, releaseCheckou
 import { getEffectiveSubscriptionPlan, hasOpenSubscription, getSubscriptionForUser, recordSubscriptionConsent, setSubscriptionCancellation } from "../repositories/subscription-billing-repository";
 import { getIntervalPrice, getSubscriptionPlan, isBillingInterval, isPaidPlan, normalizePlanId, SUBSCRIPTION_TERMS_VERSION, BILLING_PRIVACY_VERSION, type BillingInterval, type CanonicalPlanId } from "./subscription-catalog";
 import { createStripeSubscriptionCheckout, getStripe, verifyCanonicalStripePrice } from "./stripe";
+
+export const SubscriptionCheckoutSchema = z.object({
+  planId: z.enum(["plus", "devs", "vip"]),
+  billingInterval: z.enum(["monthly", "quarterly", "annual"]),
+  autoRenewalConsent: z.literal(true),
+  termsVersion: z.string().min(1).max(64),
+  privacyVersion: z.string().min(1).max(64),
+  idempotencyKey: z.string().min(8).max(128),
+}).strict();
 
 export class SubscriptionServiceError extends Error {
   constructor(readonly code:string,readonly status:number,message=code){super(message);this.name="SubscriptionServiceError"}
