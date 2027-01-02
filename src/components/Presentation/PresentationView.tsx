@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence } from "motion/react";
 import { useCrown } from "../../context/CrownContext";
 import { PRESENTATION_CHAPTERS, EVALUATOR_DECLARATION } from "../../data/presentationData";
 import { PresentationChapter } from "../../types";
@@ -29,7 +29,7 @@ import {
 type PresentationMode = "dossier" | "slides" | "topology" | "integrity";
 
 // Variantes de animación Framer Motion
-import type { Variants } from "framer-motion";
+import type { Variants } from "motion/react";
 
 const fadeInSlide: Variants = {
   initial: { opacity: 0, y: 12, scale: 0.98 },
