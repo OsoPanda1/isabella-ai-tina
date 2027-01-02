@@ -26,3 +26,10 @@ CREATE TABLE IF NOT EXISTS genesis_outbox (
  UNIQUE(tenant_id,idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS genesis_outbox_dispatch_idx ON genesis_outbox(state,next_attempt_at) WHERE state IN('PENDING','RETRYABLE');
+
+-- No client-role policies are granted here. Access is denied by default until the
+-- canonical tenant-scoped server policy is reviewed and installed.
+ALTER TABLE genesis_action_permits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_memory_lineage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genesis_outbox ENABLE ROW LEVEL SECURITY;
