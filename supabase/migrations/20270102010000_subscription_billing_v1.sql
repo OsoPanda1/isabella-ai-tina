@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS isabella_subscriptions (
  currency char(3) NOT NULL DEFAULT 'usd',amount_minor bigint NOT NULL CHECK(amount_minor>=0),
  quantity integer NOT NULL DEFAULT 1 CHECK(quantity>=1 AND quantity<=500),stripe_customer_id text,
  stripe_subscription_id text NOT NULL UNIQUE,stripe_price_id text NOT NULL,current_period_start timestamptz,
- current_period_end timestamptz,cancel_at_period_end boolean NOT NULL DEFAULT false,canceled_at timestamptz,ended_at timestamptz,
+ current_period_end timestamptz,cancel_at_period_end boolean NOT NULL DEFAULT false,canceled_at timestamptz,ended_at timestamptz,past_due_since timestamptz,
  created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),
  CONSTRAINT subscription_period_valid CHECK(current_period_end IS NULL OR current_period_start IS NULL OR current_period_end>current_period_start)
 );
