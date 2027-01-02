@@ -24,6 +24,7 @@ export interface CheckoutInput {
   acceptAutoRenewal:boolean;termsVersion:string;privacyVersion:string;quantity?:number;ip?:string|null;userAgent?:string|null;
 }
 const hashNullable=(value:string|null|undefined)=>value?createHash("sha256").update(value).digest("hex"):null;
+const isValidEmail=(value:unknown):value is string=>typeof value==="string"&&/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value);
 function productionLike():boolean {
   const cfg=config();
   return cfg.NODE_ENV==="production"||cfg.ISABELLA_RUNTIME_MODE==="production"||cfg.ISABELLA_RUNTIME_MODE==="staging";
@@ -36,7 +37,7 @@ export function subscriptionCheckoutReadiness(planId:CanonicalPlanId,interval:Bi
   const cfg=config();
   if(!String(cfg[price.envVar as keyof typeof cfg]??"").trim())return {ready:false,code:"STRIPE_PRICE_NOT_CONFIGURED"};
   if(!cfg.STRIPE_SECRET_KEY||!cfg.STRIPE_WEBHOOK_SECRET)return {ready:false,code:"STRIPE_NOT_CONFIGURED"};
-  if(productionLike()&&(!cfg.STRIPE_AUTOMATIC_TAX_ENABLED||!(cfg.RESEND_API_KEY&&cfg.BILLING_FROM_EMAIL)||!cfg.BILLING_CRON_TOKEN))
+  if(productionLike()&&(!cfg.STRIPE_AUTOMATIC_TAX_ENABLED||!cfg.RESEND_API_KEY||!isValidEmail(cfg.BILLING_FROM_EMAIL)||!cfg.BILLING_CRON_TOKEN))
     return {ready:false,code:"BILLING_COMPLIANCE_GATES_NOT_CONFIGURED"};
   if(!cfg.DATABASE_URL)return {ready:false,code:"BILLING_DATABASE_NOT_CONFIGURED"};
   return {ready:true};
