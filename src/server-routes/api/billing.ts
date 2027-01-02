@@ -399,7 +399,7 @@ export const Route = createFileRoute("/api/billing")({
           const body = bodyText ? JSON.parse(bodyText) : {};
 
           if (action === "subscription-checkout") {
-            return withSovereignAuth("system", "write", async (context) => {
+            return withSovereignAuth("billing", "checkout", async (context) => {
               const denied = enforceBilling(request, context, "checkout", headers);
               if (denied) return denied;
               const parsed = SubscriptionCheckoutSchema.safeParse(body);
@@ -441,7 +441,9 @@ export const Route = createFileRoute("/api/billing")({
           }
 
           if (action === "subscription-cancel") {
-            return withSovereignAuth("system", "write", async (context) => {
+            return withSovereignAuth("billing", "cancel", async (context) => {
+              const denied = enforceBilling(request, context, "cancel", headers);
+              if (denied) return denied;
               try {
                 const userId = stableUserId(`${context.tenantId}:${context.userId}`);
                 const result = await cancelMySubscription({ tenantId: context.tenantId, userId });
