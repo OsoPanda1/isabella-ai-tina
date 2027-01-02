@@ -83,7 +83,7 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
   try{
     try {
       leaseClaimed=await claimUserCheckoutLease({
-        tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey,leaseSeconds:1800,
+        tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey,leaseSeconds:1860,
       });
     } catch {
       throw new SubscriptionServiceError("BILLING_CHECKOUT_LEASE_UNAVAILABLE",503);
@@ -101,6 +101,7 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
     const session=await createStripeSubscriptionCheckout({
       tenantId:input.tenantId,userId:input.userId,planId,interval:input.interval,quantity,
       idempotencyKey:"subscription:"+input.tenantId+":"+input.userId+":"+input.idempotencyKey,
+      checkoutLeaseKey:input.idempotencyKey,
       termsVersion:input.termsVersion,privacyVersion:input.privacyVersion,
     });
     if(!session)throw new SubscriptionServiceError("STRIPE_PRICE_MISMATCH_OR_CHECKOUT_UNAVAILABLE",503);
