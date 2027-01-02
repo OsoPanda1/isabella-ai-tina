@@ -21,6 +21,19 @@ describe("billing least privilege", () => {
     ).toBe(true);
   });
 
+  it("allows self-service cancellation only with its dedicated billing scope", () => {
+    expect(hasBillingAuthorization({
+      operation: "cancel",
+      role: "Operator",
+      scopes: ["billing:cancel"],
+    })).toBe(true);
+    expect(hasBillingAuthorization({
+      operation: "cancel",
+      role: "Operator",
+      scopes: ["system:write"],
+    })).toBe(false);
+  });
+
   it("requires step-up for refunds and manual credits", () => {
     expect(
       hasBillingAuthorization({

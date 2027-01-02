@@ -4,10 +4,12 @@
  * Production/staging MUST use PostgreSQL. SQLite and in-memory stores are
  * intentionally limited to local development/test environments.
  */
-import { Pool } from "pg";
+import type { Pool } from "pg";
+import { getPgPool } from "./postgres";
 import { nodeRequire } from "../node-require";
 import type BetterSqlite3 from "better-sqlite3";
 import type { IsabellaPlanId, MeteredCapability, UsageBucket } from "../subscription.server";
+import { normalizePlanId } from "../billing/subscription-catalog";
 
 type SqliteDatabase = BetterSqlite3.Database;
 
@@ -38,7 +40,7 @@ export interface SubscriptionStore {
   readonly mode: "postgres" | "sqlite" | "in-memory";
 }
 
-const PLANS: readonly IsabellaPlanId[] = ["free", "plus", "premium", "vip", "enterprise", "custom"];
+const PLANS: readonly IsabellaPlanId[] = ["free", "plus", "devs", "premium", "vip", "enterprise", "custom"];
 const isPlanId = (value: unknown): value is IsabellaPlanId =>
   typeof value === "string" && (PLANS as readonly string[]).includes(value);
 
@@ -67,7 +69,7 @@ class InMemorySubscriptionStore implements SubscriptionStore {
   }
 
   savePlan(userId: string, planId: IsabellaPlanId): void {
-    this.plans.set(userId, planId);
+    this.plans.set(userId, normalizePlanId(planId));
   }
 
   async tryConsume(
@@ -110,22 +112,27 @@ class InMemorySubscriptionStore implements SubscriptionStore {
 class PostgresSubscriptionStore implements SubscriptionStore {
   readonly mode = "postgres" as const;
   private readonly pool: Pool;
+  private schemaReady: Promise<void> | null = null;
 
   constructor(databaseUrl: string) {
     if (!databaseUrl) throw new Error("DATABASE_URL required for production quota persistence");
-    this.pool = new Pool({
-      connectionString: databaseUrl,
-      max: 10,
-      connectionTimeoutMillis: 10_000,
-      statement_timeout: 10_000,
-      idleTimeoutMillis: 30_000,
-    });
-    this.pool.on("error", (error) =>
-      console.error("[subscription-store] postgres pool error", error),
-    );
+    const sharedPool = getPgPool();
+    if (!sharedPool) throw new Error("PostgreSQL pool unavailable for production quota persistence");
+    this.pool = sharedPool;
   }
 
-  private async ensureSchema(): Promise<void> {
+  private ensureSchema(): Promise<void> {
+    if (this.schemaReady) return this.schemaReady;
+    this.schemaReady = this.initializeSchema().catch((error: unknown) => {
+      // A transient startup/migration failure must be retryable. Successful schema
+      // verification is cached once per process so hot-path calls do not issue DDL.
+      this.schemaReady = null;
+      throw error;
+    });
+    return this.schemaReady;
+  }
+
+  private async initializeSchema(): Promise<void> {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS subscription_usage (
         user_id TEXT NOT NULL,
@@ -193,7 +200,7 @@ class PostgresSubscriptionStore implements SubscriptionStore {
       [userId],
     );
     const plan = rows[0]?.plan_id;
-    return isPlanId(plan) ? plan : null;
+    return isPlanId(plan) ? normalizePlanId(plan) : null;
   }
 
   async savePlanAsync(userId: string, planId: IsabellaPlanId): Promise<void> {
@@ -201,7 +208,7 @@ class PostgresSubscriptionStore implements SubscriptionStore {
     await this.pool.query(
       `INSERT INTO subscription_plans(user_id,plan_id,updated_at) VALUES($1,$2,NOW())
        ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,updated_at=NOW()`,
-      [userId, planId],
+      [userId, normalizePlanId(planId)],
     );
   }
 

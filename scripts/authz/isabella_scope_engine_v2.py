@@ -82,6 +82,16 @@ def require(condition: bool, code: str, message: str):
     if not condition:
         raise AuthorizationError(code, message)
 
+def validate_catalog_digest(catalog: Dict[str,Any]) -> None:
+    supplied = catalog.get("catalogDigest")
+    payload = {key: value for key, value in catalog.items() if key != "catalogDigest"}
+    expected = "sha3_512:" + digest(payload)
+    require(
+        isinstance(supplied, str) and hmac.compare_digest(supplied, expected),
+        "CATALOG_DIGEST_MISMATCH",
+        "authorization scope catalog digest does not match its canonical contents",
+    )
+
 class ReplayStore:
     """In-memory reference store. Production must use an atomic distributed TTL store."""
     def __init__(self):
@@ -97,6 +107,11 @@ class ReplayStore:
 class ScopeAuthorizer:
     def __init__(self, catalog: Dict[str,Any]):
         self.catalog = catalog
+        self.catalog_integrity_error: Optional[AuthorizationError] = None
+        try:
+            validate_catalog_digest(catalog)
+        except AuthorizationError as exc:
+            self.catalog_integrity_error = exc
         self.scope_map = {x["scope"]: x for x in catalog["scopes"]}
         self.replay = ReplayStore()
 
@@ -138,6 +153,8 @@ class ScopeAuthorizer:
                   assurance: str = "local", step_up: bool = False,
                   dual_control: bool = False, environment: str = "production",
                   now: Optional[float] = None) -> Decision:
+        if self.catalog_integrity_error is not None:
+            raise self.catalog_integrity_error
         now = time.time() if now is None else now
         self._validate_token_claims(claims, now)
 

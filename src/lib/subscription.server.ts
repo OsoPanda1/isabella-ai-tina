@@ -13,7 +13,7 @@ import {
   type UsageLimits,
 } from "./persistence/subscription-store";
 
-export type IsabellaPlanId = "free" | "plus" | "premium" | "vip" | "enterprise" | "custom";
+export type IsabellaPlanId = "free" | "plus" | "devs" | "premium" | "vip" | "enterprise" | "custom";
 export type MeteredCapability = "chat" | "voice" | "image" | "tool" | "agent";
 
 export interface IsabellaPlan {
@@ -62,44 +62,44 @@ export const ISABELLA_PLANS: IsabellaPlan[] = [
   {
     id: "plus",
     name: "Isabella Plus",
-    monthlyUsd: 15,
+    monthlyUsd: 23,
     dailyMessages: 250,
     dailyImages: 40,
     dailyVoiceSeconds: 1800,
     maxAgentSessions: 3,
-    stripePriceEnv: "STRIPE_PRICE_PLUS",
+    stripePriceEnv: "STRIPE_PRICE_PLUS_MONTHLY",
     features: [
-      "Precio introductorio",
+      "Cuotas ampliadas",
       "Gemini Flash federado",
       "Voice Studio ampliado",
       "Historial de sesión",
     ],
   },
   {
-    id: "premium",
-    name: "Isabella Premium",
-    monthlyUsd: 22.49,
+    id: "devs",
+    name: "Isabella Devs",
+    monthlyUsd: 28.75,
     dailyMessages: 600,
     dailyImages: 100,
     dailyVoiceSeconds: 5400,
     maxAgentSessions: 8,
-    stripePriceEnv: "STRIPE_PRICE_PREMIUM",
+    stripePriceEnv: "STRIPE_PRICE_DEVS_MONTHLY",
     features: [
-      "Prioridad CROWN",
-      "Imagen Flux/Imagen",
-      "Memoria de proyecto",
-      "Exportación de auditoría",
+      "Cuotas superiores a Plus",
+      "Gestión de API keys con scopes",
+      "Catálogo de herramientas registradas",
+      "Trazabilidad disponible en el runtime",
     ],
   },
   {
     id: "vip",
     name: "Isabella VIP",
-    monthlyUsd: 37.49,
+    monthlyUsd: 115,
     dailyMessages: 1500,
     dailyImages: 250,
     dailyVoiceSeconds: 14400,
     maxAgentSessions: 20,
-    stripePriceEnv: "STRIPE_PRICE_VIP",
+    stripePriceEnv: "STRIPE_PRICE_VIP_MONTHLY",
     features: [
       "Baja latencia",
       "Agentes programáticos",
@@ -110,12 +110,11 @@ export const ISABELLA_PLANS: IsabellaPlan[] = [
   {
     id: "enterprise",
     name: "Isabella Enterprise",
-    monthlyUsd: 112.5,
+    monthlyUsd: 143.75,
     dailyMessages: 10000,
     dailyImages: 1000,
     dailyVoiceSeconds: 86400,
     maxAgentSessions: 100,
-    stripePriceEnv: "STRIPE_PRICE_ENTERPRISE",
     features: [
       "Tenant dedicado",
       "SLA comercial",
@@ -152,7 +151,8 @@ export function stableUserId(raw?: string): string {
   return createHash("sha256").update(candidate).digest("hex").slice(0, 20);
 }
 export function planById(planId?: string): IsabellaPlan {
-  return ISABELLA_PLANS.find((plan) => plan.id === planId) || ISABELLA_PLANS[0];
+  const normalizedId = planId === "premium" ? "devs" : planId;
+  return ISABELLA_PLANS.find((plan) => plan.id === normalizedId) || ISABELLA_PLANS[0];
 }
 
 export function setUserPlan(userId: string, planId: IsabellaPlanId): IsabellaPlan {
@@ -266,17 +266,7 @@ export async function consumeUsage(
   return decision(plan, result.usage, result.allowed, capability);
 }
 
-export function buildCheckoutUrl(planId: IsabellaPlanId, userId: string): string {
-  const plan = planById(planId);
-  const baseUrl =
-    process.env.BILLING_CHECKOUT_BASE_URL || process.env.PUBLIC_APP_URL || "http://localhost:3000";
-  const priceEnv = plan.stripePriceEnv ? process.env[plan.stripePriceEnv] : undefined;
-  if (process.env.STRIPE_SECRET_KEY) {
-    const url = new URL("/api/v1/billing/checkout/provider", baseUrl);
-    url.searchParams.set("plan", plan.id);
-    url.searchParams.set("user", stableUserId(userId));
-    if (priceEnv) url.searchParams.set("price", priceEnv);
-    return url.toString();
-  }
-  return `${baseUrl.replace(/\/$/, "")}/billing/contact?plan=${encodeURIComponent(plan.id)}`;
+/** Deprecated compatibility helper: checkout must begin at the consent-controlled billing page. */
+export function buildCheckoutUrl(_planId: IsabellaPlanId, _userId: string): string {
+  return "/billing";
 }

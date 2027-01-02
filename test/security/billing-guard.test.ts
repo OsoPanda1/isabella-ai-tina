@@ -36,6 +36,28 @@ describe("billing scopes", () => {
     expect(scopes).toContain("billing:refund");
   });
 
+  it("permite cancelar la renovación propia desde un scope de facturación válido", async () => {
+    const { authorizeBillingOperation, deriveBillingScopes } = await import("@/lib/billing-guard");
+    const effective = deriveBillingScopes("Operator", "billing:read");
+    expect(effective).toContain("billing:cancel");
+    const result = authorizeBillingOperation({
+      operation: "cancel",
+      tenantId: "tenant-self",
+      userId: "user-self",
+      role: "Operator",
+      scope: effective.join(" "),
+    });
+    expect(result.ok).toBe(true);
+    const denied = authorizeBillingOperation({
+      operation: "cancel",
+      tenantId: "tenant-self",
+      userId: "user-self",
+      role: "Operator",
+      scope: "isabella:chat",
+    });
+    expect(denied.ok).toBe(false);
+  });
+
   it("autoriza checkout a un rol no privilegiado con scope explícito", async () => {
     const { authorizeBillingOperation } = await import("@/lib/billing-guard");
     const result = authorizeBillingOperation({

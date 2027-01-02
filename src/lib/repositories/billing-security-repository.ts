@@ -1,23 +1,10 @@
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import { createHash } from "node:crypto";
-import { config } from "../config";
-
-let pool: Pool | null = null;
-let poolUrl = "";
+import { getPgPool } from "../persistence/postgres";
 
 function getPool(): Pool {
-  const url = config().DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is required for billing security persistence.");
-  if (!pool || poolUrl !== url) {
-    if (pool) void pool.end().catch(() => undefined);
-    pool = new Pool({
-      connectionString: url,
-      max: 5,
-      connectionTimeoutMillis: 10000,
-      statement_timeout: 15000,
-    });
-    poolUrl = url;
-  }
+  const pool = getPgPool();
+  if (!pool) throw new Error("DATABASE_URL is required for billing security persistence.");
   return pool;
 }
 

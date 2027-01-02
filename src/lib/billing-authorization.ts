@@ -2,6 +2,7 @@ import type { Role } from "./rbac";
 
 export type BillingOperation =
   | "checkout"
+  | "cancel"
   | "topup"
   | "refund"
   | "marketplace-publish"
@@ -10,6 +11,7 @@ export type BillingOperation =
 
 const REQUIRED_SCOPE: Record<BillingOperation, string> = {
   checkout: "billing:checkout",
+  cancel: "billing:cancel",
   topup: "billing:topup",
   refund: "billing:refund",
   "marketplace-publish": "marketplace:publish",

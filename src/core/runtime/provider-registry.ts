@@ -6,7 +6,7 @@
  * access is allowed outside the configuration boundary.
  */
 
-import { GoogleGenAI } from "@google/genai";
+type GeminiClient = import("@google/genai").GoogleGenAI;
 import { config } from "../../lib/config";
 import { dualKernel } from "../dual-kernel";
 import { createRequestId } from "../contracts";
@@ -70,6 +70,37 @@ function boundedTokens(value: number | undefined): number {
   return value;
 }
 
+// Load the provider SDK lazily so local/dual-kernel requests do not pay its cold-start cost.
+// Warm requests reuse the instance; rotating the secret invalidates that cache.
+let geminiClient: GeminiClient | null = null;
+let geminiClientApiKey: string | null = null;
+let geminiClientPromise: Promise<GeminiClient> | null = null;
+let geminiClientPromiseApiKey: string | null = null;
+
+async function getGeminiClient(apiKey: string): Promise<GeminiClient> {
+  if (geminiClient && geminiClientApiKey === apiKey) return geminiClient;
+  if (geminiClientPromise && geminiClientPromiseApiKey === apiKey) return geminiClientPromise;
+
+  geminiClientPromiseApiKey = apiKey;
+  const pending = import("@google/genai")
+    .then(({ GoogleGenAI }) => {
+      const instance = new GoogleGenAI({ apiKey, httpOptions: { timeout: 30_000 } });
+      if (geminiClientPromiseApiKey === apiKey) {
+        geminiClient = instance;
+        geminiClientApiKey = apiKey;
+      }
+      return instance;
+    })
+    .finally(() => {
+      if (geminiClientPromise === pending) {
+        geminiClientPromise = null;
+        geminiClientPromiseApiKey = null;
+      }
+    });
+  geminiClientPromise = pending;
+  return pending;
+}
+
 class CognitionIsabellaProvider implements RuntimeProvider {
   readonly name = "isabella-cognition";
   readonly model = "isabella-dual-kernel-v1";
@@ -101,7 +132,7 @@ class CognitionIsabellaProvider implements RuntimeProvider {
 
 class GeminiProvider implements RuntimeProvider {
   readonly name = "gemini";
-  readonly model = "gemini-3.7-flash";
+  readonly model = "gemini-3.8-flash";
   readonly contextWindowLimit = 1000000;
   readonly supportsTools = true;
   readonly requiresApiKey = true;
@@ -118,8 +149,8 @@ class GeminiProvider implements RuntimeProvider {
       };
     }
 
-    const genai = new GoogleGenAI({ apiKey });
     try {
+      const genai = await getGeminiClient(apiKey);
       const response = await genai.models.generateContent({
         model: this.model,
         contents: req.messages.map((message) => ({
@@ -135,7 +166,9 @@ class GeminiProvider implements RuntimeProvider {
       const text = response.text?.trim() ?? "";
       return {
         text,
-        tokensUsed: estimateTokens(req, text),
+        tokensUsed: Number.isSafeInteger(response.usageMetadata?.totalTokenCount)
+          ? response.usageMetadata.totalTokenCount!
+          : estimateTokens(req, text),
         model: this.model,
         provider: this.name,
         degraded: false,

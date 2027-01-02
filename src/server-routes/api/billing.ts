@@ -13,6 +13,25 @@ import {
 } from "@/lib/billing-guard";
 import Stripe from "stripe";
 import { redactLogArg } from "@/lib/secret-redactor";
+import {
+  SUBSCRIPTION_CATALOG,
+  SUBSCRIPTION_TERMS_VERSION,
+  BILLING_PRIVACY_VERSION,
+  SUBSCRIPTION_POLICY_VERSION,
+  getIntervalPrice,
+  type CanonicalPlanId,
+  type BillingInterval,
+} from "@/lib/billing/subscription-catalog";
+import {
+  SubscriptionCheckoutSchema,
+  SubscriptionServiceError,
+  createSubscriptionCheckout,
+  cancelMySubscription,
+  subscriptionCheckoutReadiness,
+} from "@/lib/billing/subscription-service";
+import { getEffectiveSubscriptionPlan } from "@/lib/repositories/subscription-billing-repository";
+import { dispatchDueRenewalNotices } from "@/lib/billing/renewal-notifications";
+import { stableUserId, evaluateUsage, getUsage } from "@/lib/subscription.server";
 
 // Logs con redaccion (ISA-447): nunca volcar errores crudos a consola.
 const logError = (...args: unknown[]): void => console.error(...args.map(redactLogArg));
@@ -90,6 +109,92 @@ export const Route = createFileRoute("/api/billing")({
         const headers = SecuritySystem.injectSecureHeaders(
           new Headers({ "content-type": "application/json" }),
         );
+
+        // Subscription catalog is served from TanStack Start (the deployed Vercel router).
+        if (action === "subscription-plans") {
+          return withSovereignAuth("billing", "read", async (context) => {
+            try {
+              const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+              const entitlement = await getEffectiveSubscriptionPlan(context.tenantId, userId);
+              const usageDecision = await evaluateUsage(userId, "chat", 1, entitlement.planId);
+              const prices = (planId: CanonicalPlanId) => {
+                const result: Record<string, unknown> = {};
+                for (const interval of ["monthly", "quarterly", "annual"] as const) {
+                  const intervalPrice = getIntervalPrice(planId, interval);
+                  const readiness = intervalPrice
+                    ? subscriptionCheckoutReadiness(planId, interval)
+                    : { ready: false, code: "INTERVAL_UNAVAILABLE" };
+                  result[interval] = intervalPrice
+                    ? {
+                        amountMinor: intervalPrice.amountMinor,
+                        currency: intervalPrice.currency.toUpperCase(),
+                        display: intervalPrice.display,
+                        billEvery: intervalPrice.billEvery,
+                        checkoutAvailable: readiness.ready,
+                        unavailableReason: readiness.ready ? null : readiness.code ?? "BILLING_NOT_READY",
+                      }
+                    : null;
+                }
+                return result;
+              };
+              const plans = SUBSCRIPTION_CATALOG.map((entry) => ({
+                ...entry,
+                monthlyUsd: entry.prices.monthly ? entry.prices.monthly.amountMinor / 100 : null,
+                prices: prices(entry.id),
+                checkoutUrl: null,
+              }));
+              headers.set("Cache-Control", "no-store");
+              return new Response(JSON.stringify({
+                ok: true,
+                currency: "USD",
+                pricesIncludeTax: false,
+                positioning: "Planes con límites explícitos, gobernanza y trazabilidad; importes en USD antes de impuestos aplicables.",
+                termsVersion: SUBSCRIPTION_TERMS_VERSION,
+                privacyVersion: BILLING_PRIVACY_VERSION,
+                policyVersion: SUBSCRIPTION_POLICY_VERSION,
+                plans,
+                current: {
+                  plan: SUBSCRIPTION_CATALOG.find((plan) => plan.id === entitlement.planId) ?? SUBSCRIPTION_CATALOG[0],
+                  usage: await getUsage(userId),
+                  remaining: usageDecision.remaining,
+                  resetAt: usageDecision.resetAt,
+                  subscription: entitlement.subscription ? {
+                    status: entitlement.subscription.status,
+                    billingInterval: entitlement.subscription.billingInterval,
+                    amountMinor: entitlement.subscription.amountMinor,
+                    currency: entitlement.subscription.currency,
+                    currentPeriodEnd: entitlement.subscription.currentPeriodEnd,
+                    cancelAtPeriodEnd: entitlement.subscription.cancelAtPeriodEnd,
+                  } : null,
+                  authoritySource: entitlement.source,
+                },
+              }), { headers });
+            } catch {
+              return new Response(
+                JSON.stringify({ ok: false, error: { code: "BILLING_AUTHORITY_UNAVAILABLE", message: "No se puede verificar la autoridad durable de suscripción." } }),
+                { status: 503, headers },
+              );
+            }
+          })({ request });
+        }
+
+        if (action === "renewal-notices") {
+          const expected = config().CRON_SECRET || config().BILLING_CRON_TOKEN;
+          const supplied = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+          const expectedBytes = Buffer.from(expected ?? "", "utf8");
+          const suppliedBytes = Buffer.from(supplied, "utf8");
+          if (!expected || expectedBytes.length !== suppliedBytes.length || !nodeCrypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
+            return new Response(JSON.stringify({ ok: false, error: { code: "BILLING_CRON_UNAUTHORIZED", message: "Unauthorized." } }), { status: 401, headers });
+          }
+          const result = await dispatchDueRenewalNotices();
+          headers.set("Cache-Control", "no-store");
+          if (result.blocked) return new Response(JSON.stringify({
+            ok: false,
+            error: { code: result.blocked, message: "Renewal notice delivery is not fully configured." },
+            attempted: result.attempted, sent: result.sent, failed: result.failed, cancelled: result.cancelled ?? 0,
+          }), { status: 503, headers });
+          return new Response(JSON.stringify({ ok: result.failed === 0, ...result }), { status: result.failed ? 502 : 200, headers });
+        }
 
         // 1. OBTENER INFORMACIÓN DE CRÉDITOS / PLAN
         if (action === "credits") {
@@ -293,223 +398,76 @@ export const Route = createFileRoute("/api/billing")({
           }
           const body = bodyText ? JSON.parse(bodyText) : {};
 
-          // 1. CHECKOUT CREATION (STRIPE)
-          if (action === "checkout") {
-            return withSovereignAuth("system", "write", async (context) => {
+          if (action === "subscription-checkout") {
+            return withSovereignAuth("billing", "checkout", async (context) => {
               const denied = enforceBilling(request, context, "checkout", headers);
               if (denied) return denied;
-              const parsed = z
-                .object({
-                  planId: z.enum([
-                    "personal",
-                    "pro",
-                    "plan-visitor",
-                    "plan-citizen",
-                    "plan-merchant",
-                    "plan-nodo-cero-enterprise",
-                  ]),
-                  billingCycle: z.enum(["monthly", "yearly"]).default("monthly"),
-                  idempotencyKey: z
-                    .string()
-                    .trim()
-                    .min(8)
-                    .max(128)
-                    .regex(/^[a-zA-Z0-9:_-]+$/)
-                    .optional(),
-                })
-                .safeParse(body);
+              const parsed = SubscriptionCheckoutSchema.safeParse(body);
               if (!parsed.success) {
-                return new Response(JSON.stringify({ error: "planId debe ser personal o pro." }), {
-                  status: 400,
-                  headers,
-                });
+                return new Response(JSON.stringify({
+                  ok: false,
+                  error: { code: "BILLING_CHECKOUT_INVALID", message: "Selecciona un plan, período y aceptación expresa de renovación válidos." },
+                  issues: parsed.error.issues,
+                }), { status: 400, headers });
               }
-              const { planId, billingCycle } = parsed.data;
-              const idempotencyKey =
-                request.headers.get("idempotency-key") ?? parsed.data.idempotencyKey;
-              if (!idempotencyKey) {
-                return new Response(JSON.stringify({ error: "IDEMPOTENCY_KEY_REQUIRED" }), {
-                  status: 400,
-                  headers,
-                });
-              }
-              const stripe = getStripe();
-              if (!stripe) {
-                return new Response(JSON.stringify({ error: "stripe_unconfigured" }), {
-                  status: 503,
-                  headers,
-                });
-              }
-
-              // Idempotencia durable: una clave solo produce una sesión.
-              // Reintentos devuelven la sesión original; reutilizar la clave
-              // con un request distinto ⇒ 409 (constraint, sin escaneos).
-              const {
-                reserveCheckoutIdempotency,
-                completeCheckoutIdempotency,
-                releaseCheckoutIdempotency,
-              } = await import("@/lib/repositories/billing-security-repository");
-              const requestHash = billingRequestHash({
-                planId,
-                billingCycle,
-                operation: "checkout",
-              });
-              let reservation;
               try {
-                reservation = await reserveCheckoutIdempotency({
+                const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+                const result = await createSubscriptionCheckout({
                   tenantId: context.tenantId,
-                  userId: context.userId,
-                  operation: "checkout",
-                  idempotencyKey,
-                  requestHash,
+                  userId,
+                  planId: parsed.data.planId as CanonicalPlanId,
+                  interval: parsed.data.billingInterval as BillingInterval,
+                  idempotencyKey: parsed.data.idempotencyKey,
+                  acceptAutoRenewal: parsed.data.autoRenewalConsent,
+                  termsVersion: parsed.data.termsVersion,
+                  privacyVersion: parsed.data.privacyVersion,
+                  ip: SecuritySystem.resolveClientIp(request),
+                  userAgent: request.headers.get("user-agent"),
                 });
+                headers.set("Cache-Control", "no-store");
+                return new Response(JSON.stringify({
+                  ok: true,
+                  checkoutUrl: result.url,
+                  sessionId: result.sessionId,
+                  replayed: result.replayed,
+                }), { headers });
               } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                if (message === "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST") {
-                  return new Response(
-                    JSON.stringify({ error: "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST" }),
-                    { status: 409, headers },
-                  );
+                if (error instanceof SubscriptionServiceError) {
+                  return new Response(JSON.stringify({ ok: false, error: { code: error.code, message: error.message } }), { status: error.status, headers });
                 }
-                logError("[billing:checkout] idempotencia no disponible:", error);
-                return new Response(JSON.stringify({ error: "IDEMPOTENCY_STORE_UNAVAILABLE" }), {
-                  status: 503,
-                  headers,
-                });
+                return new Response(JSON.stringify({ ok: false, error: { code: "SUBSCRIPTION_CHECKOUT_UNAVAILABLE", message: "El checkout no está disponible. No se concedió acceso de pago." } }), { status: 503, headers });
               }
-              if (!reservation.created) {
-                if (reservation.sessionId && reservation.checkoutUrl) {
-                  return new Response(
-                    JSON.stringify({
-                      success: true,
-                      replayed: true,
-                      sessionId: reservation.sessionId,
-                      checkoutUrl: reservation.checkoutUrl,
-                    }),
-                    { headers },
-                  );
-                }
-                return new Response(JSON.stringify({ error: "CHECKOUT_IN_PROGRESS" }), {
-                  status: 409,
-                  headers,
-                });
-              }
-
-              let sessionId: string;
-              let checkoutUrl: string;
-
-              {
-                try {
-                  const stripeSession = await stripe.checkout.sessions.create(
-                    {
-                      payment_method_types: ["card"],
-                      line_items: [
-                        {
-                          price_data: {
-                            currency: "usd",
-                            product_data: {
-                              name: `Isabella AI - Suscripción ${planId.toUpperCase()}`,
-                              description: `Acceso Premium al orquestador cognitivo de Isabella (${planId}).`,
-                            },
-                            unit_amount:
-                              billingCycle === "yearly"
-                                ? planId === "personal"
-                                  ? 9588
-                                  : 19188
-                                : planId === "personal"
-                                  ? 999
-                                  : 1999,
-                            recurring: { interval: billingCycle === "yearly" ? "year" : "month" },
-                          },
-                          quantity: 1,
-                        },
-                      ],
-                      mode: "subscription",
-                      success_url: `${url.origin}/billing-success?session_id={CHECKOUT_SESSION_ID}`,
-                      cancel_url: `${url.origin}/billing-cancel`,
-                      client_reference_id: context.userId,
-                      metadata: {
-                        tenantId: context.tenantId,
-                        planId,
-                      },
-                    },
-                    {
-                      idempotencyKey: `checkout:${context.tenantId}:${idempotencyKey}`,
-                    },
-                  );
-                  sessionId = stripeSession.id;
-                  checkoutUrl = stripeSession.url ?? "";
-                } catch (stripeError) {
-                  logError("Fallo Stripe checkout:", stripeError);
-                  await releaseCheckoutIdempotency({
-                    tenantId: context.tenantId,
-                    operation: "checkout",
-                    idempotencyKey,
-                  }).catch(() => undefined);
-                  return new Response(
-                    JSON.stringify({ error: "No se pudo crear la sesión de checkout." }),
-                    { status: 502, headers },
-                  );
-                }
-              }
-
-              if (!checkoutUrl) {
-                await releaseCheckoutIdempotency({
-                  tenantId: context.tenantId,
-                  operation: "checkout",
-                  idempotencyKey,
-                }).catch(() => undefined);
-                return new Response(
-                  JSON.stringify({
-                    error: "Fallo al crear sesión de checkout.",
-                  }),
-                  { status: 500, headers },
-                );
-              }
-
-              try {
-                await completeCheckoutIdempotency({
-                  tenantId: context.tenantId,
-                  operation: "checkout",
-                  idempotencyKey,
-                  sessionId,
-                  checkoutUrl,
-                });
-              } catch (error) {
-                logError("[billing:checkout] no se pudo confirmar la idempotencia:", error);
-                await releaseCheckoutIdempotency({
-                  tenantId: context.tenantId,
-                  operation: "checkout",
-                  idempotencyKey,
-                }).catch(() => undefined);
-                return new Response(JSON.stringify({ error: "IDEMPOTENCY_STORE_UNAVAILABLE" }), {
-                  status: 503,
-                  headers,
-                });
-              }
-
-              await sovereignStateRepository.appendAuditLog(
-                `trc_checkout_${sessionId}`,
-                context.correlationId,
-                context.ip,
-                "Intención de Suscripción Creada",
-                "S3",
-                `Checkout iniciado para plan: ${planId}. Dirección de checkout: ${checkoutUrl}`,
-                context.tenantId,
-              );
-
-              return new Response(
-                JSON.stringify({
-                  success: true,
-                  sessionId,
-                  checkoutUrl,
-                }),
-                { headers },
-              );
             })({ request });
           }
 
-          // 2. WEBHOOK (REAL STRIPE) — fail-closed sin STRIPE_SECRET_KEY ni STRIPE_WEBHOOK_SECRET
+          if (action === "subscription-cancel") {
+            return withSovereignAuth("billing", "cancel", async (context) => {
+              const denied = enforceBilling(request, context, "cancel", headers);
+              if (denied) return denied;
+              try {
+                const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+                const result = await cancelMySubscription({ tenantId: context.tenantId, userId });
+                headers.set("Cache-Control", "no-store");
+                return new Response(JSON.stringify({ ok: true, ...result }), { headers });
+              } catch (error) {
+                if (error instanceof SubscriptionServiceError) {
+                  return new Response(JSON.stringify({ ok: false, error: { code: error.code, message: error.message } }), { status: error.status, headers });
+                }
+                return new Response(JSON.stringify({ ok: false, error: { code: "SUBSCRIPTION_CANCELLATION_UNAVAILABLE", message: "No se pudo confirmar la cancelación. Consulta el estado de la suscripción antes de reintentar." } }), { status: 503, headers });
+              }
+            })({ request });
+          }
+
+          // 1. CHECKOUT CREATION (STRIPE)
+          if (action === "checkout") {
+            // Retired endpoint had no canonical interval or consent record.
+            // Fail closed; use /api/v1/billing/checkout.
+            return new Response(
+              JSON.stringify({ error: "LEGACY_BILLING_CHECKOUT_DEPRECATED", message: "Use the canonical subscription checkout flow." }),
+              { status: 410, headers },
+            );
+          }
+
           if (action === "webhook") {
             const stripe = getStripe();
             const signature = request.headers.get("stripe-signature");
@@ -564,6 +522,35 @@ export const Route = createFileRoute("/api/billing")({
                 status: 400,
                 headers,
               });
+            }
+
+            // Subscription events use the canonical durable subscription authority.
+            // This must happen BEFORE the legacy economic-webhook idempotency claim so
+            // an invoice cannot grant synthetic credits or write an unverified legacy plan.
+            const canonicalSubscriptionEvents = new Set([
+              "checkout.session.completed",
+              "checkout.session.expired",
+              "customer.subscription.created",
+              "customer.subscription.updated",
+              "customer.subscription.deleted",
+              "invoice.paid",
+              "invoice.payment_succeeded",
+              "invoice.payment_failed",
+              "invoice.payment_action_required",
+            ]);
+            if (canonicalSubscriptionEvents.has(eventType)) {
+              const canonical = await import("@/lib/billing/stripe");
+              const result = await canonical.handleStripeWebhook(bodyText, signature);
+              if (!result.received) {
+                return new Response(
+                  JSON.stringify({ error: "Canonical subscription webhook processing failed.", code: result.error }),
+                  { status: 503, headers },
+                );
+              }
+              return new Response(
+                JSON.stringify({ success: true, processed: true, authority: "durable_subscription_webhook" }),
+                { headers },
+              );
             }
 
             // Claim atómico antes de cualquier efecto durable. El registro solo se

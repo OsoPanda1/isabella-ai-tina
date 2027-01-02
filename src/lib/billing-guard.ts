@@ -31,6 +31,7 @@ const PRIVILEGED_ROLES: ReadonlySet<Role> = new Set<Role>(["SovereignOwner", "go
 
 const ALL_BILLING_SCOPES: readonly string[] = [
   "billing:checkout",
+  "billing:cancel",
   "billing:topup",
   "billing:refund",
   "billing:authorize-run",
@@ -68,7 +69,15 @@ function stepUpPayload(input: {
  */
 export function deriveBillingScopes(role: Role, scope: string): string[] {
   const scopes = scope.split(/\s+/).filter(Boolean);
-  if (!PRIVILEGED_ROLES.has(role)) return scopes;
+  if (!PRIVILEGED_ROLES.has(role)) {
+    // Self-service cancellation is available to any authenticated principal
+    // that can read its own billing or start checkout. It never grants access
+    // to another user's subscription because the repository binds tenant/user.
+    if ((scopes.includes("billing:read") || scopes.includes("billing:checkout")) && !scopes.includes("billing:cancel")) {
+      scopes.push("billing:cancel");
+    }
+    return scopes;
+  }
   for (const required of ALL_BILLING_SCOPES) {
     if (!scopes.includes(required)) scopes.push(required);
   }

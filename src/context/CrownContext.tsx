@@ -1379,7 +1379,7 @@ Puedes conversar conmigo, pedirme que sintetice voz en tiempo real, me solicites
           isabellaState: payload.isabellaState,
           generatedImage: payload.generatedImage,
           latencyMs: meta.latencyMs || 420,
-          engine: meta.engine || "Gemini-3.7-Flash",
+          engine: meta.engine || "Gemini-3.8-Flash",
           sponsoredContent: payload.sponsoredContent,
         };
 

@@ -3,7 +3,7 @@ import { fromNodeMiddleware } from "h3";
 import path from "path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import dotenv from "dotenv";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { generateTraceId } from "./src/lib/logger";
 import { processPerception } from "./src/domains/ai/application/handlers/processPerception";
 import { getRecentAuditLogs, auditTrace } from "./src/domains/ai/infrastructure/audit-tracer";
@@ -36,19 +36,26 @@ import { assertStrictEnv } from "./src/lib/env";
 import { bootstrapNativeAuth, signNativeJwt, getNativeSecret, mintGuestSession, getNativeEd25519PublicKeyPem } from "./src/lib/native-auth";
 import { buildDemoLedgerSnapshot, LEDGER_POLICY_VERSION } from "./src/lib/ledger/demoSnapshot";
 import { ApiKeyService } from "./src/lib/api-key-service";
+import { planById, evaluateUsage, getUsage } from "./src/lib/subscription.server";
+import { handleStripeWebhook } from "./src/lib/billing/stripe";
 import {
-  ISABELLA_PLANS,
-  buildCheckoutUrl,
-  evaluateUsage,
-  getUsage,
-  setUserPlan,
-  type IsabellaPlanId,
-} from "./src/lib/subscription.server";
+  SUBSCRIPTION_CATALOG,
+  SUBSCRIPTION_TERMS_VERSION,
+  BILLING_PRIVACY_VERSION,
+  SUBSCRIPTION_POLICY_VERSION,
+  getIntervalPrice,
+  type CanonicalPlanId,
+  type BillingInterval,
+} from "./src/lib/billing/subscription-catalog";
 import {
-  createStripeCheckoutSession,
-  ensureStripeCatalog,
-  handleStripeWebhook,
-} from "./src/lib/billing/stripe";
+  SubscriptionCheckoutSchema,
+  SubscriptionServiceError,
+  createSubscriptionCheckout,
+  cancelMySubscription,
+  subscriptionCheckoutReadiness,
+} from "./src/lib/billing/subscription-service";
+import { getEffectiveSubscriptionPlan } from "./src/lib/repositories/subscription-billing-repository";
+import { dispatchDueRenewalNotices } from "./src/lib/billing/renewal-notifications";
 import { humanApprovalGate } from "./src/lib/governance/human-approval";
 import { seedRiskRegister, riskRegister } from "./src/lib/governance/seed-risk-register";
 import { buildProvenance, requireHumanReview } from "./src/lib/governance/provenance";
@@ -432,9 +439,9 @@ async function loadGeminiClient(): Promise<GeminiClient | null> {
   if (!apiKey) return null;
   try {
     const mod = await import("@google/genai");
-    const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string> } }) => GeminiClient }).GoogleGenAI;
+    const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string>; timeout?: number } }) => GeminiClient }).GoogleGenAI;
     if (typeof Ctor !== "function") return null;
-    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" } } });
+    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 10_000 } });
     return geminiClient;
   } catch {
     geminiClient = null;
@@ -449,26 +456,42 @@ async function tryGeminiInference(params: {
 }): Promise<{ response: GeminiGenerateContentResponse; modelUsed: string } | null> {
   const ai = await loadGeminiClient();
   if (!ai) return null;
-  const modelsToTry = [params.primaryModel || "gemini-3.7-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
+
+  const modelsToTry = [
+    params.primaryModel || "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+  ];
+  const startedAt = performance.now();
+  const budgetMs = 22_000;
+  const perModelTimeoutMs = 10_000;
   let lastError: unknown = null;
+
+  // Do not retry the same model before attempting fallback models. With the SDK
+  // timeout and this shared budget, every attempt is bounded and a transient
+  // failure can move to another provider model instead of consuming the budget
+  // in a duplicate call.
   for (const model of modelsToTry) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({ model, contents: params.contents, config: params.config });
-        return { response, modelUsed: model };
-      } catch (err: unknown) {
-        lastError = err;
-        const msg = toErrorMessage(err) || String(err);
-        const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
-        if (isTransient && attempt === 0) { await new Promise((r) => setTimeout(r, 800)); continue; }
-        break;
-      }
+    if (performance.now() - startedAt + perModelTimeoutMs > budgetMs) break;
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config: params.config,
+      });
+      return { response, modelUsed: model };
+    } catch (err: unknown) {
+      lastError = err;
     }
   }
-  log.warn("gemini_cascade_exhausted", { error: toErrorMessage(lastError) });
+
+  log.warn("gemini_cascade_exhausted", {
+    error: toErrorMessage(lastError),
+    elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    attempts: modelsToTry.length,
+  });
   return null;
 }
-
 
 
 app.get("/api/v1/isabella/v5/fusion", authenticate, (_req, res) => {
@@ -661,60 +684,200 @@ app.get("/api/mux/assets/:assetId", authenticate, async (req, res) => {
   }
 });
 
+const BILLING_INTERVALS = ["monthly", "quarterly", "annual"] as const;
+
 app.get("/api/v1/billing/plans", authenticate, async (req, res) => {
-  const { userId, plan } = getBillingIdentity(req);
-  const current = await evaluateUsage(userId, "chat", 1, plan);
-  res.json({
-    ok: true,
-    currency: "USD",
-    positioning: "Precios introductorios por debajo del promedio comercial para adopción temprana.",
-    plans: ISABELLA_PLANS.map((p) => ({ ...p, checkoutUrl: p.id === "free" || p.id === "custom" ? null : buildCheckoutUrl(p.id, userId) })),
-    current: { plan: current.plan, usage: await getUsage(userId), remaining: current.remaining, resetAt: current.resetAt },
-  });
+  try {
+    const principal = currentPrincipal(req);
+    const { userId } = getBillingIdentity(req);
+    const entitlement = await getEffectiveSubscriptionPlan(principal.tenantId, userId);
+    const current = await evaluateUsage(userId, "chat", 1, entitlement.planId);
+    const prices = (planId: CanonicalPlanId) => {
+      const result: Record<string, unknown> = {};
+      for (const interval of BILLING_INTERVALS) {
+        const price = getIntervalPrice(planId, interval);
+        const readiness = price ? subscriptionCheckoutReadiness(planId, interval) : { ready: false, code: "INTERVAL_UNAVAILABLE" };
+        result[interval] = price ? {
+          amountMinor: price.amountMinor,
+          currency: price.currency.toUpperCase(),
+          display: price.display,
+          billEvery: price.billEvery,
+          checkoutAvailable: readiness.ready,
+          unavailableReason: readiness.ready ? null : readiness.code ?? "BILLING_NOT_READY",
+        } : null;
+      }
+      return result;
+    };
+    const plans = SUBSCRIPTION_CATALOG.map((entry) => {
+      const runtimePlan = planById(entry.id);
+      return {
+        ...runtimePlan,
+        ...entry,
+        monthlyUsd: entry.prices.monthly ? entry.prices.monthly.amountMinor / 100 : null,
+        prices: prices(entry.id),
+        checkoutUrl: null,
+      };
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      ok: true,
+      currency: "USD",
+      pricesIncludeTax: false,
+      positioning: "Planes con límites explícitos, gobernanza y trazabilidad; importes en USD antes de impuestos aplicables.",
+      termsVersion: SUBSCRIPTION_TERMS_VERSION,
+      privacyVersion: BILLING_PRIVACY_VERSION,
+      policyVersion: SUBSCRIPTION_POLICY_VERSION,
+      plans,
+      current: {
+        plan: { ...planById(entitlement.planId), id: entitlement.planId },
+        usage: await getUsage(userId),
+        remaining: current.remaining,
+        resetAt: current.resetAt,
+        subscription: entitlement.subscription ? {
+          status: entitlement.subscription.status,
+          billingInterval: entitlement.subscription.billingInterval,
+          amountMinor: entitlement.subscription.amountMinor,
+          currency: entitlement.subscription.currency,
+          currentPeriodEnd: entitlement.subscription.currentPeriodEnd,
+          cancelAtPeriodEnd: entitlement.subscription.cancelAtPeriodEnd,
+        } : null,
+        authoritySource: entitlement.source,
+      },
+    });
+  } catch {
+    return res.status(503).json({
+      ok: false,
+      error: { code: "BILLING_AUTHORITY_UNAVAILABLE", message: "No se puede verificar la autoridad durable de suscripción." },
+    });
+  }
 });
 
 app.get("/api/v1/billing/usage", authenticate, async (req, res) => {
-  const { userId, plan } = getBillingIdentity(req);
-  const decision = await evaluateUsage(userId, "chat", 1, plan);
-  res.json({ ok: true, userId, plan: decision.plan, usage: decision.usage, remaining: decision.remaining, resetAt: decision.resetAt });
+  try {
+    const principal = currentPrincipal(req);
+    const { userId } = getBillingIdentity(req);
+    const entitlement = await getEffectiveSubscriptionPlan(principal.tenantId, userId);
+    const decision = await evaluateUsage(userId, "chat", 1, entitlement.planId);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      ok: true,
+      plan: decision.plan,
+      usage: decision.usage,
+      remaining: decision.remaining,
+      resetAt: decision.resetAt,
+      subscriptionStatus: entitlement.subscription?.status ?? "free",
+    });
+  } catch {
+    return res.status(503).json({
+      ok: false,
+      error: { code: "BILLING_AUTHORITY_UNAVAILABLE", message: "No se puede verificar la autoridad durable de suscripción." },
+    });
+  }
 });
 
-app.post("/api/v1/billing/checkout", rateLimit, authenticate, requireScope("billing:checkout"), (req, res) => {
-  const parsed = validateBody(CheckoutSchema, req, res);
-  if (!parsed) return;
-  const { userId } = getBillingIdentity(req);
-  const requestedPlan = (parsed.planId || parsed.plan || "plus") as IsabellaPlanId;
-  if (requestedPlan === "free" || requestedPlan === "custom") {
-    return res.status(400).json({ ok: false, error: "Selecciona plus, premium, vip o enterprise para checkout automático." });
+app.post("/api/v1/billing/checkout", rateLimit, authenticate, requireScope("billing:checkout"), async (req, res) => {
+  const parsed = SubscriptionCheckoutSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      ok: false,
+      error: { code: "BILLING_CHECKOUT_INVALID", message: "Selecciona un plan, período y aceptación expresa de renovación válidos." },
+      issues: parsed.error.issues,
+    });
   }
-  res.json({ ok: true, checkoutUrl: buildCheckoutUrl(requestedPlan, userId), planId: requestedPlan });
+  try {
+    const principal = currentPrincipal(req);
+    const { userId } = getBillingIdentity(req);
+    const result = await createSubscriptionCheckout({
+      tenantId: principal.tenantId,
+      userId,
+      planId: parsed.data.planId as CanonicalPlanId,
+      interval: parsed.data.billingInterval as BillingInterval,
+      idempotencyKey: parsed.data.idempotencyKey,
+      acceptAutoRenewal: parsed.data.autoRenewalConsent,
+      termsVersion: parsed.data.termsVersion,
+      privacyVersion: parsed.data.privacyVersion,
+      ip: req.ip ?? null,
+      userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).json({ ok: true, checkoutUrl: result.url, sessionId: result.sessionId, replayed: result.replayed });
+  } catch (error) {
+    if (error instanceof SubscriptionServiceError) {
+      return res.status(error.status).json({
+        ok: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
+    return res.status(503).json({
+      ok: false,
+      error: { code: "SUBSCRIPTION_CHECKOUT_UNAVAILABLE", message: "El checkout no está disponible. No se concedió acceso de pago." },
+    });
+  }
 });
 
-// Checkout real con Stripe: crea una Checkout Session y redirige al cliente.
-app.get("/api/v1/billing/checkout/provider", authenticate, async (req, res) => {
-  const plan = String(req.query.plan || "plus") as IsabellaPlanId;
-  const { userId } = getBillingIdentity(req);
-  if (plan === "free" || plan === "custom") {
-    return res.status(400).json({ ok: false, error: "Selecciona plus, premium, vip o enterprise para checkout." });
+/** Self-service cancellation operates only on the authenticated tenant/user. */
+app.post("/api/v1/billing/cancel", rateLimit, authenticate, async (req, res) => {
+  try {
+    const principal = currentPrincipal(req);
+    const { userId } = getBillingIdentity(req);
+    const result = await cancelMySubscription({ tenantId: principal.tenantId, userId });
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).json({ ok: true, ...result });
+  } catch (error) {
+    if (error instanceof SubscriptionServiceError) {
+      return res.status(error.status).json({
+        ok: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
+    return res.status(503).json({
+      ok: false,
+      error: { code: "SUBSCRIPTION_CANCELLATION_UNAVAILABLE", message: "No se pudo confirmar la cancelación. Consulta el estado de la suscripción antes de reintentar." },
+    });
   }
-  await ensureStripeCatalog();
-  const session = await createStripeCheckoutSession(plan, userId);
-  if (!session?.url) {
-    return res.status(503).json({ ok: false, error: { code: "STRIPE_UNAVAILABLE", message: "No se pudo iniciar el checkout con Stripe. Verifica STRIPE_SECRET_KEY." } });
-  }
-  return res.redirect(303, session.url);
 });
 
-// Webhook de Stripe (requiere raw body y firma de Stripe).
+/** Scheduled job endpoint: bearer token is never accepted from a query string. */
+app.get("/api/v1/billing/renewal-notices", async (req, res) => {
+  const expected = loadConfig().BILLING_CRON_TOKEN;
+  const supplied = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+  const expectedBytes = Buffer.from(expected ?? "", "utf8");
+  const suppliedBytes = Buffer.from(supplied, "utf8");
+  if (!expected || expectedBytes.length !== suppliedBytes.length || !timingSafeEqual(expectedBytes, suppliedBytes)) {
+    return res.status(401).json({ ok: false, error: { code: "BILLING_CRON_UNAUTHORIZED", message: "Unauthorized." } });
+  }
+  const result = await dispatchDueRenewalNotices();
+  res.setHeader("Cache-Control", "no-store");
+  if (result.blocked) {
+    return res.status(503).json({ ok: false, error: { code: result.blocked, message: "Renewal notices are not configured." } });
+  }
+  return res.status(result.failed ? 502 : 200).json({ ok: result.failed === 0, ...result });
+});
+
+/** Retired direct redirect: renewal consent and durable idempotency are mandatory. */
+app.get("/api/v1/billing/checkout/provider", authenticate, (_req, res) => {
+  return res.status(410).json({
+    ok: false,
+    error: { code: "LEGACY_CHECKOUT_DEPRECATED", message: "Use POST /api/v1/billing/checkout with explicit renewal consent." },
+  });
+});
+
 app.post(
   "/api/v1/billing/webhooks/stripe",
   express.raw({ type: "*/*" }),
   async (req, res) => {
     const signature = String(req.headers["stripe-signature"] || "");
-    const raw = (req as express.Request & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+    const raw = Buffer.isBuffer(req.body)
+      ? req.body
+      : (req as express.Request & { rawBody?: Buffer }).rawBody;
+    if (!raw) {
+      return res.status(400).json({ ok: false, error: "STRIPE_RAW_BODY_REQUIRED" });
+    }
     const result = await handleStripeWebhook(raw, signature);
     if (!result.received) {
-      return res.status(400).json({ ok: false, error: result.error });
+      // Stripe retries 5xx responses. Only a bad signature is a permanent 4xx.
+      const status = result.error === "webhook_signature_invalid" ? 400 : 503;
+      return res.status(status).json({ ok: false, error: result.error });
     }
     return res.json({ received: true });
   },
@@ -1533,7 +1696,7 @@ app.post("/api/isabella/process", rateLimit, authenticate, quotaGate("chat"), as
   let engineLabel = "Isabella Sovereign Engine";
   try {
     const geminiResult = await tryGeminiInference({
-      primaryModel: "gemini-3.7-flash",
+      primaryModel: "gemini-3.8-flash",
       contents: `${languageDirectives}\n\nReply as a JSON object with fields: reply, routingDecisions, cognitiveTelemetry, isabellaState. Active preset: ${activePreset}. User says: "${input.slice(0, 2_000)}".`,
       config: {
         systemInstruction: "You are Isabella Villaseñor AI, a Territorial Cognitive Infrastructure. Reply ONLY with valid JSON.",
@@ -2709,15 +2872,7 @@ process.on("uncaughtException", (err: Error) => {
     }
   }
 
-  // Sync Stripe catalog (crea/recupera productos y precios -25% mercado).
-  if (process.env.STRIPE_SECRET_KEY) {
-    try {
-      const ok = await ensureStripeCatalog();
-      log.info("stripe_catalog_sync", { ok });
-    } catch (err: unknown) {
-      log.warn("stripe_catalog_sync_failed", { error: toErrorMessage(err) });
-    }
-  }
+  // Billing catalog is pre-provisioned and verified in checkout/preflight; startup has no payment side effects.
 
   // Start automation mesh monitoring (self-healing)
   startMonitoring();

@@ -1,6 +1,6 @@
 {
   "catalogId": "isabella-scopes-v2.0.0",
-  "catalogDigest": "sha3_512:pending-computation",
+  "catalogDigest": "sha3_512:9f4f9a4c926ad35a7d0316ec65e4b5ad385051a216cae070487be3411e24265f32395989090c86e434dda0f1635e578a605f15cfaf8d5e2faf9fc33d1df4fe0e",
   "version": "2.0.0",
   "policyModel": "default-deny",
   "authorization": {
@@ -11,7 +11,15 @@
   },
   "authentication": {
     "requiredClaims": [
-      "sub", "tenantId", "scopes", "roles", "iat", "exp", "jti", "iss", "aud"
+      "sub",
+      "tenantId",
+      "scopes",
+      "roles",
+      "iat",
+      "exp",
+      "jti",
+      "iss",
+      "aud"
     ],
     "clockSkewSeconds": 30,
     "maxTokenLifetimeSeconds": 86400,
@@ -33,12 +41,30 @@
     }
   },
   "roles": {
-    "citizen": { "rank": 1, "description": "End user. Read access to own tenant data." },
-    "agent": { "rank": 2, "description": "Automated agent with scoped write access." },
-    "operator": { "rank": 3, "description": "System operator. Can manage tools, quantum jobs, and automation." },
-    "admin": { "rank": 4, "description": "Administrative access. Cannot change policy or manage secrets." },
-    "governance_admin": { "rank": 5, "description": "Policy and governance authority. Requires hardware-backed step-up." },
-    "system": { "rank": 6, "description": "Automated system principal. Only role that may use wildcard scope." }
+    "citizen": {
+      "rank": 1,
+      "description": "End user. Read access to own tenant data."
+    },
+    "agent": {
+      "rank": 2,
+      "description": "Automated agent with scoped write access."
+    },
+    "operator": {
+      "rank": 3,
+      "description": "System operator. Can manage tools, quantum jobs, and automation."
+    },
+    "admin": {
+      "rank": 4,
+      "description": "Administrative access. Cannot change policy or manage secrets."
+    },
+    "governance_admin": {
+      "rank": 5,
+      "description": "Policy and governance authority. Requires hardware-backed step-up."
+    },
+    "system": {
+      "rank": 6,
+      "description": "Automated system principal. Only role that may use wildcard scope."
+    }
   },
   "scopes": [
     {
@@ -506,13 +532,24 @@
     {
       "scope": "billing:checkout",
       "minimumRole": "citizen",
-      "assurance": "mtls",
+      "assurance": "local",
       "tenantBound": true,
-      "requiresStepUp": true,
+      "requiresStepUp": false,
       "requiresDualControl": false,
-      "risk": "high",
+      "risk": "medium",
       "category": "billing",
-      "description": "Initiate a billing checkout or payment. Requires step-up."
+      "description": "Start a subscription checkout after authenticated account verification and explicit, versioned consent to the exact recurring amount and interval; payment authentication is handled by Stripe."
+    },
+    {
+      "scope": "billing:cancel",
+      "minimumRole": "citizen",
+      "assurance": "local",
+      "tenantBound": true,
+      "requiresStepUp": false,
+      "requiresDualControl": false,
+      "risk": "low",
+      "category": "billing",
+      "description": "Cancel automatic renewal of the authenticated user's own subscription and retain access until the paid period ends."
     },
     {
       "scope": "economy:purchase",

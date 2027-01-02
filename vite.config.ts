@@ -61,7 +61,7 @@ export default defineConfig(({ command }) => {
               if (id.includes("three") || id.includes("@react-three")) return "vendor-3d";
               if (id.includes("recharts")) return "vendor-charts";
               if (id.includes("lucide-react")) return "vendor-icons";
-              if (id.includes("framer-motion")) return "vendor-motion";
+              if (id.includes("/node_modules/motion/")) return "vendor-motion";
               return "vendor";
             }
             return undefined;
