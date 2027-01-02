@@ -18,6 +18,7 @@
     "node": "24.x"
   },
   "scripts": {
+    "billing:catalog": "node scripts/stripe-subscription-catalog.mjs",
     "attestation:keygen": "node scripts/attestation-keygen.mjs",
     "attestation:verify": "node scripts/attestation-keygen.mjs --all --verify",
     "audit:imports": "node scripts/audit-internal-imports.mjs",
