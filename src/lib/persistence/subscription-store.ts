@@ -8,6 +8,7 @@ import { Pool } from "pg";
 import { nodeRequire } from "../node-require";
 import type BetterSqlite3 from "better-sqlite3";
 import type { IsabellaPlanId, MeteredCapability, UsageBucket } from "../subscription.server";
+import { normalizePlanId } from "../billing/subscription-catalog";
 
 type SqliteDatabase = BetterSqlite3.Database;
 
@@ -38,7 +39,7 @@ export interface SubscriptionStore {
   readonly mode: "postgres" | "sqlite" | "in-memory";
 }
 
-const PLANS: readonly IsabellaPlanId[] = ["free", "plus", "premium", "vip", "enterprise", "custom"];
+const PLANS: readonly IsabellaPlanId[] = ["free", "plus", "devs", "premium", "vip", "enterprise", "custom"];
 const isPlanId = (value: unknown): value is IsabellaPlanId =>
   typeof value === "string" && (PLANS as readonly string[]).includes(value);
 
@@ -67,7 +68,7 @@ class InMemorySubscriptionStore implements SubscriptionStore {
   }
 
   savePlan(userId: string, planId: IsabellaPlanId): void {
-    this.plans.set(userId, planId);
+    this.plans.set(userId, normalizePlanId(planId));
   }
 
   async tryConsume(
@@ -193,7 +194,7 @@ class PostgresSubscriptionStore implements SubscriptionStore {
       [userId],
     );
     const plan = rows[0]?.plan_id;
-    return isPlanId(plan) ? plan : null;
+    return isPlanId(plan) ? normalizePlanId(plan) : null;
   }
 
   async savePlanAsync(userId: string, planId: IsabellaPlanId): Promise<void> {
@@ -201,7 +202,7 @@ class PostgresSubscriptionStore implements SubscriptionStore {
     await this.pool.query(
       `INSERT INTO subscription_plans(user_id,plan_id,updated_at) VALUES($1,$2,NOW())
        ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,updated_at=NOW()`,
-      [userId, planId],
+      [userId, normalizePlanId(planId)],
     );
   }
 
