@@ -30,12 +30,13 @@ El precio mensual y el anual se comparan por separado con la tarifa pública que
 Estas cifras son una regla de posicionamiento de precio, **no una comparación equivalente de prestaciones**. Plus, Devs y VIP son ofertas Isabella propias; las tablas de competidores sirven solo como referencia numérica. No se debe afirmar que Isabella sea “15 % mejor” o funcionalmente superior por cobrar 15 % más: esa afirmación requiere pruebas comparables de calidad, límites, privacidad, rendimiento, soporte y disponibilidad.
 
 ## Base externa consultada
-- ChatGPT Plus: US$20/mes; ChatGPT Pro desde US$100/mes. https://chatgpt.com/es-419/pricing/
-- ChatGPT Business: asiento estándar US$20/mes al año o US$25/mes; premium US$100/mes al año o US$125/mes. https://chatgpt.com/pricing/?type=team
-- Claude Pro: US$20/mes o US$200 facturados anualmente; Claude Max desde US$100/mes. https://claude.com/
+- ChatGPT Plus: US$20/mes; ChatGPT Pro desde US$100/mes. https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus
+- ChatGPT Business: asiento estándar US$20/mes al año o US$25/mes; premium US$100/mes al año o US$125/mes. https://openai.com/business/pricing/
+- Claude Pro: US$20/mes o US$200 facturados anualmente; Claude Max desde US$100/mes. https://claude.com/pricing
 - Claude Team: estándar US$20/mes al año o US$25/mes; premium US$100/mes al año o US$125/mes. https://claude.com/pricing
+- Claude Team, precios oficiales por asiento: https://support.claude.com/en/articles/9266767-what-is-the-team-plan
 
-Los precios y paquetes de terceros pueden cambiar, depender de país/plataforma, no incluir impuestos y no ser funcionalmente equivalentes. Volver a contrastar antes de cada lanzamiento. No anunciar superioridad de prestaciones hasta medirla.
+Los precios se contrastan con páginas oficiales consultadas para esta revisión. ChatGPT Pro tiene ahora niveles de US$100, US$200 y US$500 al mes; para la referencia VIP se utiliza únicamente Pro 100. Los precios y paquetes de terceros pueden cambiar, depender de país/plataforma, no incluir impuestos y no ser funcionalmente equivalentes. Volver a contrastar antes de cada lanzamiento. No anunciar superioridad de prestaciones hasta medirla.
 
 ## Política de cobro y consentimiento
 1. Antes de contratar se muestran plan, importe total, moneda, intervalo, próxima renovación, impuestos, límites de uso y condiciones.
