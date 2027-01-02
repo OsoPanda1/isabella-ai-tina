@@ -441,7 +441,7 @@ async function loadGeminiClient(): Promise<GeminiClient | null> {
     const mod = await import("@google/genai");
     const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string>; timeout?: number } }) => GeminiClient }).GoogleGenAI;
     if (typeof Ctor !== "function") return null;
-    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 30_000 } });
+    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 12_000 } });
     return geminiClient;
   } catch {
     geminiClient = null;
@@ -456,26 +456,64 @@ async function tryGeminiInference(params: {
 }): Promise<{ response: GeminiGenerateContentResponse; modelUsed: string } | null> {
   const ai = await loadGeminiClient();
   if (!ai) return null;
-  const modelsToTry = [params.primaryModel || "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"];
+
+  const modelsToTry = [
+    params.primaryModel || "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+  ];
+  const startedAt = performance.now();
+  const budgetMs = 22_000;
+  let retryUsed = false;
   let lastError: unknown = null;
+
   for (const model of modelsToTry) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({ model, contents: params.contents, config: params.config });
-        return { response, modelUsed: model };
-      } catch (err: unknown) {
-        lastError = err;
-        const msg = toErrorMessage(err) || String(err);
-        const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
-        if (isTransient && attempt === 0) { await new Promise((r) => setTimeout(r, 800)); continue; }
-        break;
+    if (performance.now() - startedAt >= budgetMs) break;
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config: params.config,
+      });
+      return { response, modelUsed: model };
+    } catch (err: unknown) {
+      lastError = err;
+      const message = toErrorMessage(err) || String(err);
+      const transient =
+        message.includes("503") ||
+        message.includes("UNAVAILABLE") ||
+        message.includes("429") ||
+        message.includes("RESOURCE_EXHAUSTED") ||
+        message.includes("TIMEOUT") ||
+        message.includes("timed out");
+
+      // Retry at most once across the whole cascade. That bounds worst-case
+      // waiting while preserving recovery from a transient rate limit.
+      if (transient && !retryUsed && performance.now() - startedAt + 250 < budgetMs) {
+        retryUsed = true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (performance.now() - startedAt < budgetMs) {
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents: params.contents,
+              config: params.config,
+            });
+            return { response, modelUsed: model };
+          } catch (retryError: unknown) {
+            lastError = retryError;
+          }
+        }
       }
     }
   }
-  log.warn("gemini_cascade_exhausted", { error: toErrorMessage(lastError) });
+
+  log.warn("gemini_cascade_exhausted", {
+    error: toErrorMessage(lastError),
+    elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+  });
   return null;
 }
-
 
 
 app.get("/api/v1/isabella/v5/fusion", authenticate, (_req, res) => {
