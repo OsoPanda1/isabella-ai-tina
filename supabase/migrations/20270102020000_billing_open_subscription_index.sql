@@ -3,4 +3,4 @@
 DROP INDEX IF EXISTS isabella_one_open_subscription_per_user;
 CREATE UNIQUE INDEX isabella_one_open_subscription_per_user
   ON isabella_subscriptions(tenant_id,user_id)
-  WHERE status IN ('active','trialing','incomplete');
+  WHERE status IN ('active','trialing','past_due','incomplete');
