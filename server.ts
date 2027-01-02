@@ -2854,15 +2854,7 @@ process.on("uncaughtException", (err: Error) => {
     }
   }
 
-  // Sync Stripe catalog (crea/recupera productos y precios -25% mercado).
-  if (process.env.STRIPE_SECRET_KEY) {
-    try {
-      const ok = await ensureStripeCatalog();
-      log.info("stripe_catalog_sync", { ok });
-    } catch (err: unknown) {
-      log.warn("stripe_catalog_sync_failed", { error: toErrorMessage(err) });
-    }
-  }
+  // Billing catalog is pre-provisioned and verified in checkout/preflight; startup has no payment side effects.
 
   // Start automation mesh monitoring (self-healing)
   startMonitoring();
