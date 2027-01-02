@@ -13,6 +13,25 @@ import {
 } from "@/lib/billing-guard";
 import Stripe from "stripe";
 import { redactLogArg } from "@/lib/secret-redactor";
+import {
+  SUBSCRIPTION_CATALOG,
+  SUBSCRIPTION_TERMS_VERSION,
+  BILLING_PRIVACY_VERSION,
+  SUBSCRIPTION_POLICY_VERSION,
+  getIntervalPrice,
+  type CanonicalPlanId,
+  type BillingInterval,
+} from "@/lib/billing/subscription-catalog";
+import {
+  SubscriptionCheckoutSchema,
+  SubscriptionServiceError,
+  createSubscriptionCheckout,
+  cancelMySubscription,
+  subscriptionCheckoutReadiness,
+} from "@/lib/billing/subscription-service";
+import { getEffectiveSubscriptionPlan } from "@/lib/repositories/subscription-billing-repository";
+import { dispatchDueRenewalNotices } from "@/lib/billing/renewal-notifications";
+import { stableUserId, evaluateUsage, getUsage } from "@/lib/subscription.server";
 
 // Logs con redaccion (ISA-447): nunca volcar errores crudos a consola.
 const logError = (...args: unknown[]): void => console.error(...args.map(redactLogArg));
@@ -90,6 +109,88 @@ export const Route = createFileRoute("/api/billing")({
         const headers = SecuritySystem.injectSecureHeaders(
           new Headers({ "content-type": "application/json" }),
         );
+
+        // Subscription catalog is served from TanStack Start (the deployed Vercel router).
+        if (action === "subscription-plans") {
+          return withSovereignAuth("system", "read", async (context) => {
+            try {
+              const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+              const entitlement = await getEffectiveSubscriptionPlan(context.tenantId, userId);
+              const usageDecision = await evaluateUsage(userId, "chat", 1, entitlement.planId);
+              const prices = (planId: CanonicalPlanId) => {
+                const result: Record<string, unknown> = {};
+                for (const interval of ["monthly", "quarterly", "annual"] as const) {
+                  const intervalPrice = getIntervalPrice(planId, interval);
+                  const readiness = intervalPrice
+                    ? subscriptionCheckoutReadiness(planId, interval)
+                    : { ready: false, code: "INTERVAL_UNAVAILABLE" };
+                  result[interval] = intervalPrice
+                    ? {
+                        amountMinor: intervalPrice.amountMinor,
+                        currency: intervalPrice.currency.toUpperCase(),
+                        display: intervalPrice.display,
+                        billEvery: intervalPrice.billEvery,
+                        checkoutAvailable: readiness.ready,
+                        unavailableReason: readiness.ready ? null : readiness.code ?? "BILLING_NOT_READY",
+                      }
+                    : null;
+                }
+                return result;
+              };
+              const plans = SUBSCRIPTION_CATALOG.map((entry) => ({
+                ...entry,
+                monthlyUsd: entry.prices.monthly ? entry.prices.monthly.amountMinor / 100 : null,
+                prices: prices(entry.id),
+                checkoutUrl: null,
+              }));
+              headers.set("Cache-Control", "no-store");
+              return new Response(JSON.stringify({
+                ok: true,
+                currency: "USD",
+                pricesIncludeTax: false,
+                positioning: "Planes con límites explícitos, gobernanza y trazabilidad; importes en USD antes de impuestos aplicables.",
+                termsVersion: SUBSCRIPTION_TERMS_VERSION,
+                privacyVersion: BILLING_PRIVACY_VERSION,
+                policyVersion: SUBSCRIPTION_POLICY_VERSION,
+                plans,
+                current: {
+                  plan: SUBSCRIPTION_CATALOG.find((plan) => plan.id === entitlement.planId) ?? SUBSCRIPTION_CATALOG[0],
+                  usage: await getUsage(userId),
+                  remaining: usageDecision.remaining,
+                  resetAt: usageDecision.resetAt,
+                  subscription: entitlement.subscription ? {
+                    status: entitlement.subscription.status,
+                    billingInterval: entitlement.subscription.billingInterval,
+                    amountMinor: entitlement.subscription.amountMinor,
+                    currency: entitlement.subscription.currency,
+                    currentPeriodEnd: entitlement.subscription.currentPeriodEnd,
+                    cancelAtPeriodEnd: entitlement.subscription.cancelAtPeriodEnd,
+                  } : null,
+                  authoritySource: entitlement.source,
+                },
+              }), { headers });
+            } catch {
+              return new Response(
+                JSON.stringify({ ok: false, error: { code: "BILLING_AUTHORITY_UNAVAILABLE", message: "No se puede verificar la autoridad durable de suscripción." } }),
+                { status: 503, headers },
+              );
+            }
+          })({ request });
+        }
+
+        if (action === "renewal-notices") {
+          const expected = config().BILLING_CRON_TOKEN;
+          const supplied = (request.headers.get("authorization") ?? "").replace(/^Bearer\\s+/i, "");
+          const expectedBytes = Buffer.from(expected ?? "", "utf8");
+          const suppliedBytes = Buffer.from(supplied, "utf8");
+          if (!expected || expectedBytes.length !== suppliedBytes.length || !nodeCrypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
+            return new Response(JSON.stringify({ ok: false, error: { code: "BILLING_CRON_UNAUTHORIZED", message: "Unauthorized." } }), { status: 401, headers });
+          }
+          const result = await dispatchDueRenewalNotices();
+          headers.set("Cache-Control", "no-store");
+          if (result.blocked) return new Response(JSON.stringify({ ok: false, error: { code: result.blocked, message: "Renewal notices are not configured." } }), { status: 503, headers });
+          return new Response(JSON.stringify({ ok: result.failed === 0, ...result }), { status: result.failed ? 502 : 200, headers });
+        }
 
         // 1. OBTENER INFORMACIÓN DE CRÉDITOS / PLAN
         if (action === "credits") {
@@ -292,6 +393,64 @@ export const Route = createFileRoute("/api/billing")({
             });
           }
           const body = bodyText ? JSON.parse(bodyText) : {};
+
+          if (action === "subscription-checkout") {
+            return withSovereignAuth("system", "write", async (context) => {
+              const denied = enforceBilling(request, context, "checkout", headers);
+              if (denied) return denied;
+              const parsed = SubscriptionCheckoutSchema.safeParse(body);
+              if (!parsed.success) {
+                return new Response(JSON.stringify({
+                  ok: false,
+                  error: { code: "BILLING_CHECKOUT_INVALID", message: "Selecciona un plan, período y aceptación expresa de renovación válidos." },
+                  issues: parsed.error.issues,
+                }), { status: 400, headers });
+              }
+              try {
+                const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+                const result = await createSubscriptionCheckout({
+                  tenantId: context.tenantId,
+                  userId,
+                  planId: parsed.data.planId as CanonicalPlanId,
+                  interval: parsed.data.billingInterval as BillingInterval,
+                  idempotencyKey: parsed.data.idempotencyKey,
+                  acceptAutoRenewal: parsed.data.autoRenewalConsent,
+                  termsVersion: parsed.data.termsVersion,
+                  privacyVersion: parsed.data.privacyVersion,
+                  ip: SecuritySystem.resolveClientIp(request),
+                  userAgent: request.headers.get("user-agent"),
+                });
+                headers.set("Cache-Control", "no-store");
+                return new Response(JSON.stringify({
+                  ok: true,
+                  checkoutUrl: result.url,
+                  sessionId: result.sessionId,
+                  replayed: result.replayed,
+                }), { headers });
+              } catch (error) {
+                if (error instanceof SubscriptionServiceError) {
+                  return new Response(JSON.stringify({ ok: false, error: { code: error.code, message: error.message } }), { status: error.status, headers });
+                }
+                return new Response(JSON.stringify({ ok: false, error: { code: "SUBSCRIPTION_CHECKOUT_UNAVAILABLE", message: "El checkout no está disponible. No se concedió acceso de pago." } }), { status: 503, headers });
+              }
+            })({ request });
+          }
+
+          if (action === "subscription-cancel") {
+            return withSovereignAuth("system", "write", async (context) => {
+              try {
+                const userId = stableUserId(`${context.tenantId}:${context.userId}`);
+                const result = await cancelMySubscription({ tenantId: context.tenantId, userId });
+                headers.set("Cache-Control", "no-store");
+                return new Response(JSON.stringify({ ok: true, ...result }), { headers });
+              } catch (error) {
+                if (error instanceof SubscriptionServiceError) {
+                  return new Response(JSON.stringify({ ok: false, error: { code: error.code, message: error.message } }), { status: error.status, headers });
+                }
+                return new Response(JSON.stringify({ ok: false, error: { code: "SUBSCRIPTION_CANCELLATION_UNAVAILABLE", message: "No se pudo confirmar la cancelación. Consulta el estado de la suscripción antes de reintentar." } }), { status: 503, headers });
+              }
+            })({ request });
+          }
 
           // 1. CHECKOUT CREATION (STRIPE)
           if (action === "checkout") {
