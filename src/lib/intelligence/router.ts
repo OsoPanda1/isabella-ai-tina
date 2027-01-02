@@ -149,21 +149,27 @@ export async function invokeIntelligence(
   const eligible = route.selected.filter((expert) => !production || expert.productionApproved);
   if (!eligible.length) throw new Error("inference_unavailable:no_production_approved_expert");
 
-  const authorizedExperts = [];
-  for (const expert of eligible) {
-    if (circuitOpen(expert.modelId)) continue;
-    const provider = providers.get(expert.modelId);
-    if (!provider) continue;
-    if (production) {
-      try {
-        await authorizeModelForRuntime(request.tenantId, provider);
-      } catch {
-        recordFailure(expert.modelId);
-        continue;
+  // PDP checks for the selected experts are independent. Run at most the
+  // three MoE authorizations concurrently instead of serializing network latency.
+  const authorizationResults = await Promise.all(
+    eligible.map(async (expert) => {
+      if (circuitOpen(expert.modelId)) return { expert, allowed: false };
+      const provider = providers.get(expert.modelId);
+      if (!provider) return { expert, allowed: false };
+      if (production) {
+        try {
+          await authorizeModelForRuntime(request.tenantId, provider);
+        } catch {
+          recordFailure(expert.modelId);
+          return { expert, allowed: false };
+        }
       }
-    }
-    authorizedExperts.push(expert);
-  }
+      return { expert, allowed: true };
+    }),
+  );
+  const authorizedExperts = authorizationResults
+    .filter((result) => result.allowed)
+    .map((result) => result.expert);
   if (!authorizedExperts.length) throw new Error("inference_unavailable:no_authorized_expert");
 
   const started = performance.now();
