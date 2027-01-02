@@ -61,7 +61,8 @@ export async function verifyCanonicalStripePrice(planId: CanonicalPlanId, interv
       remote.currency.toLowerCase() === spec.currency &&
       remote.unit_amount === spec.amountMinor &&
       remote.recurring?.interval === spec.stripeInterval &&
-      (remote.recurring?.interval_count ?? 1) === spec.stripeIntervalCount;
+      (remote.recurring?.interval_count ?? 1) === spec.stripeIntervalCount &&
+      (!config().STRIPE_AUTOMATIC_TAX_ENABLED || remote.tax_behavior === "exclusive");
   } catch {
     return false;
   }
