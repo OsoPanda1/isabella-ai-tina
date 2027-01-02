@@ -22,7 +22,7 @@ export interface SubscriptionCatalogEntry {
   dailyMessages: number; dailyImages: number; dailyVoiceSeconds: number; maxAgentSessions: number;
   features: readonly string[]; prices: Partial<Record<BillingInterval, IntervalPrice>>;
 }
-const price = (amountMinor:number, interval:BillingInterval, envVar:string, display:string):IntervalPrice => ({
+const price = (amountMinor:number, interval:BillingInterval, envVar:string|null, display:string):IntervalPrice => ({
   amountMinor, currency:"usd", stripeInterval:interval==="annual"?"year":"month",
   stripeIntervalCount:interval==="quarterly"?3:1, envVar, display,
   billEvery:interval==="monthly"?"cada mes":interval==="quarterly"?"cada 3 meses":"cada año",
@@ -48,7 +48,7 @@ export const SUBSCRIPTION_CATALOG: readonly SubscriptionCatalogEntry[] = [
   { id:"enterprise", name:"Isabella Enterprise", description:"Precio comercial por asiento; servicios organizacionales se pactan por contrato.",unit:"seat",checkoutEnabled:false,
     dailyMessages:10000,dailyImages:1000,dailyVoiceSeconds:86400,maxAgentSessions:100,
     features:["Precio de referencia por asiento","Gobernanza según configuración contratada","Soporte por contrato","Multiusuario pendiente de integrar"],
-    prices:{monthly:price(14375,"monthly","STRIPE_PRICE_ENTERPRISE_MONTHLY","US$143.75 por asiento"),quarterly:price(43125,"quarterly","STRIPE_PRICE_ENTERPRISE_QUARTERLY","US$431.25 por asiento"),annual:price(138000,"annual","STRIPE_PRICE_ENTERPRISE_ANNUAL","US$1,380.00 por asiento")} },
+    prices:{monthly:price(14375,"monthly",null,"US$143.75 por asiento"),quarterly:price(43125,"quarterly",null,"US$431.25 por asiento"),annual:price(138000,"annual",null,"US$1,380.00 por asiento")} },
   { id:"custom", name:"Isabella Custom", description:"Propuesta a medida; requiere evaluación, alcance, contrato y límites.",unit:"contract",checkoutEnabled:false,
     dailyMessages:0,dailyImages:0,dailyVoiceSeconds:0,maxAgentSessions:0,
     features:["Alcance y cuotas definidos por contrato","Revisión de seguridad","Plan de despliegue acordado","Sin checkout automático"],prices:{} },
