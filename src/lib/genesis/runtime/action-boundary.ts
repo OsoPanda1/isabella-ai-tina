@@ -66,7 +66,7 @@ export async function executeGovernedAction(r:ActionRuntime,p:ActionProposal):Pr
  let a:CanonicalAction|undefined,policy:PolicySnapshot|undefined;
  const settle=async(verdict:Verdict,reason:string,output?:unknown)=>{const event=await r.audit.appendAndSync({timestamp:new Date().toISOString(),actionHash:a?actionHash(a):"0".repeat(64),policyHash:policy?.hash??"0".repeat(64),verdict,reason,...(output===undefined?{}:{outputHash:canonicalHash(output)})});return {verdict,reason,...(output===undefined?{}:{output}),event}};
  try {
-  a=buildCanonicalAction(p);policy=await r.policy();
+  a=buildCanonicalAction(p);if(Math.abs(Date.now()-a.timestamp_epoch_ms)>60_000)return settle("DENY","CAR_TIMESTAMP_OUTSIDE_ADMISSION_WINDOW");policy=await r.policy();
   const key=r.principalKeys.get(a.principal.agent_id);
   if(!key||!verifyPrincipal(a,key))return settle("DENY","PRINCIPAL_SIGNATURE_INVALID");
   if(!policy.allowedAgents.has(a.principal.agent_id)||!policy.allowedOperations.has(a.canonical_target.operation))return settle("DENY","POLICY_NOT_ALLOWLISTED");
