@@ -359,6 +359,34 @@ export const Route = createFileRoute("/api/billing")({
               });
             }
 
+            // Subscription events use the canonical durable subscription authority.
+            // This must happen BEFORE the legacy economic-webhook idempotency claim so
+            // an invoice cannot grant synthetic credits or write an unverified legacy plan.
+            const canonicalSubscriptionEvents = new Set([
+              "checkout.session.completed",
+              "customer.subscription.created",
+              "customer.subscription.updated",
+              "customer.subscription.deleted",
+              "invoice.paid",
+              "invoice.payment_succeeded",
+              "invoice.payment_failed",
+              "invoice.payment_action_required",
+            ]);
+            if (canonicalSubscriptionEvents.has(eventType)) {
+              const canonical = await import("@/lib/billing/stripe");
+              const result = await canonical.handleStripeWebhook(bodyText, signature);
+              if (!result.received) {
+                return new Response(
+                  JSON.stringify({ error: "Canonical subscription webhook processing failed.", code: result.error }),
+                  { status: 503, headers },
+                );
+              }
+              return new Response(
+                JSON.stringify({ success: true, processed: true, authority: "durable_subscription_webhook" }),
+                { headers },
+              );
+            }
+
             // Claim atómico antes de cualquier efecto durable. El registro solo se
             // marca como processed después de completar todas las operaciones.
             const { claimWebhookEvent, markWebhookProcessed, markWebhookFailed } =
