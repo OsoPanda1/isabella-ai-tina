@@ -1,6 +1,5 @@
 -- Add an atomic per-account checkout lease so concurrent requests with different
 -- idempotency keys cannot create multiple live Stripe Checkout Sessions.
-BEGIN;
 CREATE TABLE IF NOT EXISTS isabella_checkout_leases (
   tenant_id text NOT NULL,
   user_id text NOT NULL,
@@ -18,4 +17,3 @@ DROP POLICY IF EXISTS isabella_checkout_leases_tenant_policy ON isabella_checkou
 CREATE POLICY isabella_checkout_leases_tenant_policy ON isabella_checkout_leases
   USING (tenant_id = current_setting('app.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-COMMIT;
