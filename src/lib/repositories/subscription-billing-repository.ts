@@ -150,7 +150,7 @@ export async function claimDueRenewalNotices(): Promise<DueRenewalNotice[]> {
       "AND s.current_period_end < NOW()+INTERVAL '9 days' " +
       "AND NOT EXISTS (SELECT 1 FROM isabella_billing_renewal_notices n " +
       "WHERE n.stripe_subscription_id=s.stripe_subscription_id " +
-      "AND n.period_end=s.current_period_end AND n.status='sent') " +
+      "AND n.period_end=s.current_period_end AND n.status IN ('sent','cancel_pending','cancelled')) " +
       "ORDER BY s.current_period_end ASC LIMIT 500",
     );
     const claimed: DueRenewalNotice[] = [];
