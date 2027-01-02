@@ -301,7 +301,7 @@ export function MonetizationDashboardSecure({ initialTab }: { initialTab?: strin
           isRefreshing={loading}
         />
       )}
-      {tab === "plans" && <SubscriptionPlans locale="es-MX" currency="USD" />}}
+      {tab === "plans" && <SubscriptionPlans locale="es-MX" currency="USD" />}
     </div>
   );
 }
