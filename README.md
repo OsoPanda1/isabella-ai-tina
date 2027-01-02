@@ -82,7 +82,7 @@ La rama incorpora un catálogo canónico de Isabella Free, Plus, Devs, VIP, Ente
 - Autoridad del plan: src/lib/repositories/subscription-billing-repository.ts. Un campo plan del token, una redirección exitosa o una fila legacy no demuestran pago. La suscripción verificada por webhook de Stripe determina el plan activo.
 - Cancelación propia: POST /api/v1/billing/cancel; desactiva la renovación futura y devuelve el fin del período.
 - Avisos de renovación: endpoint protegido /api/v1/billing/renewal-notices y tarea diaria en vercel.json. La entrega necesita proveedor de correo configurado y probado.
-- Persistencia: las migraciones 20270102010000_subscription_billing_v1.sql y 20270102020000_billing_open_subscription_index.sql crean la autoridad de suscripción, evidencia de consentimiento, cola de avisos y RLS. La configuración del trabajador transversal está en docs/commerce/BILLING_WORKER_DATABASE_SETUP.md.
+- Persistencia: las migraciones 20270102010000_subscription_billing_v1.sql, 20270102020000_billing_open_subscription_index.sql y 20270102030000_subscription_checkout_leases.sql crean la autoridad de suscripción, evidencia de consentimiento, lease de checkout por usuario, cola de avisos y RLS. La configuración del trabajador transversal está en docs/commerce/BILLING_WORKER_DATABASE_SETUP.md.
 - Política comercial y base comparativa: docs/commerce/SUBSCRIPTION_PRICING_AND_BASIS.md. Las condiciones y el aviso de privacidad son borradores; no son asesoría legal ni un contrato definitivo.
 
 ### Puertas de producción
