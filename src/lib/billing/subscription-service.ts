@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { config } from "../config";
 import { billingRequestHash } from "../billing-guard";
 import { reserveCheckoutIdempotency, completeCheckoutIdempotency, releaseCheckoutIdempotency } from "../repositories/billing-security-repository";
-import { getEffectiveSubscriptionPlan, hasOpenSubscription, getSubscriptionForUser, recordSubscriptionConsent, setSubscriptionCancellation } from "../repositories/subscription-billing-repository";
+import { getEffectiveSubscriptionPlan, hasOpenSubscription, getSubscriptionForUser, recordSubscriptionConsent, setSubscriptionCancellation, claimUserCheckoutLease, releaseUserCheckoutLease } from "../repositories/subscription-billing-repository";
 import { getIntervalPrice, getSubscriptionPlan, isBillingInterval, isPaidPlan, normalizePlanId, SUBSCRIPTION_TERMS_VERSION, BILLING_PRIVACY_VERSION, type BillingInterval, type CanonicalPlanId } from "./subscription-catalog";
 import { createStripeSubscriptionCheckout, getStripe } from "./stripe";
 
@@ -78,7 +78,20 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
     if(reservation.sessionId&&reservation.checkoutUrl)return {url:reservation.checkoutUrl,sessionId:reservation.sessionId,replayed:true};
     throw new SubscriptionServiceError("CHECKOUT_IN_PROGRESS",409);
   }
+  let leaseClaimed=false;
+  let stripeSessionCreated=false;
   try{
+    try {
+      leaseClaimed=await claimUserCheckoutLease({
+        tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey,leaseSeconds:1800,
+      });
+    } catch {
+      throw new SubscriptionServiceError("BILLING_CHECKOUT_LEASE_UNAVAILABLE",503);
+    }
+    if(!leaseClaimed)throw new SubscriptionServiceError(
+      "SUBSCRIPTION_CHECKOUT_IN_PROGRESS",409,
+      "Ya existe una contratación en curso para esta cuenta. Reutiliza el intento actual o vuelve a intentar cuando expire.",
+    );
     if(await hasOpenSubscription(input.tenantId,input.userId))throw new SubscriptionServiceError("ACTIVE_SUBSCRIPTION_EXISTS",409,"Ya existe una suscripción no finalizada. Cancélala o espera a su cierre antes de contratar otro plan.");
     await recordSubscriptionConsent({
       tenantId:input.tenantId,userId:input.userId,planId,interval:input.interval,amountMinor:price.amountMinor,currency:"usd",quantity,
@@ -91,9 +104,15 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
       termsVersion:input.termsVersion,privacyVersion:input.privacyVersion,
     });
     if(!session)throw new SubscriptionServiceError("STRIPE_PRICE_MISMATCH_OR_CHECKOUT_UNAVAILABLE",503);
+    stripeSessionCreated=true;
     await completeCheckoutIdempotency({tenantId:input.tenantId,operation:"subscription-checkout",idempotencyKey:input.idempotencyKey,sessionId:session.id,checkoutUrl:session.url});
     return {url:session.url,sessionId:session.id,replayed:false};
   }catch(error){
+    // Keep the account lease if Stripe may already have created a session: the
+    // same Stripe idempotency key is the only safe recovery path for that attempt.
+    if(leaseClaimed&&!stripeSessionCreated){
+      await releaseUserCheckoutLease({tenantId:input.tenantId,userId:input.userId,idempotencyKey:input.idempotencyKey}).catch(()=>undefined);
+    }
     await releaseCheckoutIdempotency({tenantId:input.tenantId,operation:"subscription-checkout",idempotencyKey:input.idempotencyKey}).catch(()=>undefined);
     if(error instanceof SubscriptionServiceError)throw error;
     throw new SubscriptionServiceError("SUBSCRIPTION_CHECKOUT_FAILED",503);
