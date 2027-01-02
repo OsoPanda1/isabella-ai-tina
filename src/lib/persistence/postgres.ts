@@ -8,6 +8,7 @@ import pg, { type QueryResultRow } from "pg";
 import { config } from "../config";
 
 let pool: pg.Pool | null = null;
+let billingWorkerPool: pg.Pool | null = null;
 
 export function getPgPool(): pg.Pool | null {
   if (pool) return pool;
@@ -30,6 +31,37 @@ export function getPgPool(): pg.Pool | null {
     return pool;
   } catch (err) {
     console.error("[Postgres] Failed to initialize pool:", err);
+    return null;
+  }
+}
+
+/**
+ * Dedicated worker connection for cross-tenant renewal queue processing.
+ * The login used by BILLING_WORKER_DATABASE_URL must be a member of the
+ * restricted NOLOGIN role isabella_billing_worker. Callers must SET LOCAL ROLE
+ * within a transaction. The normal application pool must not have this grant.
+ */
+export function getBillingWorkerPool(): pg.Pool | null {
+  if (billingWorkerPool) return billingWorkerPool;
+  const connectionString = config().BILLING_WORKER_DATABASE_URL;
+  if (!connectionString) return null;
+  try {
+    billingWorkerPool = new pg.Pool({
+      connectionString,
+      ssl:
+        connectionString.includes("sslmode=require") ||
+        connectionString.includes("neon.tech") ||
+        connectionString.includes("supabase.co")
+          ? { rejectUnauthorized: true }
+          : undefined,
+      max: 2,
+      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: 30000,
+      application_name: "isabella-billing-worker",
+    });
+    return billingWorkerPool;
+  } catch (err) {
+    console.error("[Postgres] Failed to initialize restricted billing worker pool:", err);
     return null;
   }
 }
