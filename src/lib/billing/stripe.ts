@@ -170,26 +170,59 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
   if (subscription.status === "active" || subscription.status === "trialing") {
     if (!metadata.termsVersion || !metadata.privacyVersion) throw new Error("SUBSCRIPTION_CONSENT_METADATA_MISSING");
   }
-  const period = subscription as unknown as { current_period_start?: number; current_period_end?: number; canceled_at?: number | null; ended_at?: number | null };
+  // Stripe API versions before Basil expose billing periods on Subscription;
+  // Basil and later expose them on each SubscriptionItem. Support both shapes
+  // so webhook version upgrades cannot silently revoke paid access.
+  const legacyPeriod = subscription as unknown as {
+    current_period_start?: number;
+    current_period_end?: number;
+    canceled_at?: number | null;
+    ended_at?: number | null;
+  };
+  const primaryItem = subscription.items.data[0] as unknown as {
+    current_period_start?: number;
+    current_period_end?: number;
+  } | undefined;
+  const periodStart = primaryItem?.current_period_start ?? legacyPeriod.current_period_start;
+  const periodEnd = primaryItem?.current_period_end ?? legacyPeriod.current_period_end;
   const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? null;
   await upsertStripeSubscription({
     tenantId, userId, planId, billingInterval, status: statusOverride ?? subscription.status as DurableSubscriptionStatus,
     currency: price.currency.toLowerCase(), amountMinor: (price.unit_amount ?? 0) * (subscription.items.data[0]?.quantity ?? 1),
     quantity: subscription.items.data[0]?.quantity ?? 1, stripeCustomerId: customerId,
     stripeSubscriptionId: subscription.id, stripePriceId: price.id,
-    currentPeriodStart: typeof period.current_period_start === "number" ? new Date(period.current_period_start * 1000) : null,
-    currentPeriodEnd: typeof period.current_period_end === "number" ? new Date(period.current_period_end * 1000) : null,
+    currentPeriodStart: typeof periodStart === "number" ? new Date(periodStart * 1000) : null,
+    currentPeriodEnd: typeof periodEnd === "number" ? new Date(periodEnd * 1000) : null,
     cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
-    canceledAt: typeof period.canceled_at === "number" ? new Date(period.canceled_at * 1000) : null,
-    endedAt: typeof period.ended_at === "number" ? new Date(period.ended_at * 1000) : null,
+    canceledAt: typeof legacyPeriod.canceled_at === "number" ? new Date(legacyPeriod.canceled_at * 1000) : null,
+    endedAt: typeof legacyPeriod.ended_at === "number" ? new Date(legacyPeriod.ended_at * 1000) : null,
     pastDueSince: (statusOverride ?? subscription.status) === "past_due" ? new Date() : null,
   });
 }
 
 function stripeSubscriptionIdFromInvoice(value: unknown): string | null {
-  const invoice = value as { subscription?: string | { id?: string } | null };
-  if (typeof invoice?.subscription === "string") return invoice.subscription;
-  if (invoice?.subscription && typeof invoice.subscription.id === "string") return invoice.subscription.id;
+  const invoice = value as {
+    subscription?: string | { id?: string } | null;
+    parent?: {
+      subscription_details?: { subscription?: string | { id?: string } | null } | null;
+    } | null;
+    lines?: {
+      data?: Array<{
+        parent?: {
+          subscription_item_details?: { subscription?: string | { id?: string } | null } | null;
+        } | null;
+      }>;
+    };
+  };
+  const candidates = [
+    invoice?.subscription,
+    invoice?.parent?.subscription_details?.subscription,
+    ...(invoice?.lines?.data ?? []).map((line) => line.parent?.subscription_item_details?.subscription),
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.startsWith("sub_")) return candidate;
+    if (candidate && typeof candidate === "object" && typeof candidate.id === "string" && candidate.id.startsWith("sub_")) return candidate.id;
+  }
   return null;
 }
 
