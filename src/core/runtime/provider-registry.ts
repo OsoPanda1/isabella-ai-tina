@@ -6,7 +6,7 @@
  * access is allowed outside the configuration boundary.
  */
 
-import { GoogleGenAI } from "@google/genai";
+type GeminiClient = import("@google/genai").GoogleGenAI;
 import { config } from "../../lib/config";
 import { dualKernel } from "../dual-kernel";
 import { createRequestId } from "../contracts";
@@ -70,17 +70,35 @@ function boundedTokens(value: number | undefined): number {
   return value;
 }
 
-// Reuse one SDK client for warm requests. Reinitializing GoogleGenAI for every
-// call adds avoidable allocation and setup overhead; a rotated key invalidates
-// the cached instance automatically. The native SDK timeout bounds hung calls.
-let geminiClient: GoogleGenAI | null = null;
+// Load the provider SDK lazily so local/dual-kernel requests do not pay its cold-start cost.
+// Warm requests reuse the instance; rotating the secret invalidates that cache.
+let geminiClient: GeminiClient | null = null;
 let geminiClientApiKey: string | null = null;
-function getGeminiClient(apiKey: string): GoogleGenAI {
-  if (!geminiClient || geminiClientApiKey !== apiKey) {
-    geminiClient = new GoogleGenAI({ apiKey, httpOptions: { timeout: 30_000 } });
-    geminiClientApiKey = apiKey;
-  }
-  return geminiClient;
+let geminiClientPromise: Promise<GeminiClient> | null = null;
+let geminiClientPromiseApiKey: string | null = null;
+
+async function getGeminiClient(apiKey: string): Promise<GeminiClient> {
+  if (geminiClient && geminiClientApiKey === apiKey) return geminiClient;
+  if (geminiClientPromise && geminiClientPromiseApiKey === apiKey) return geminiClientPromise;
+
+  geminiClientPromiseApiKey = apiKey;
+  const pending = import("@google/genai")
+    .then(({ GoogleGenAI }) => {
+      const instance = new GoogleGenAI({ apiKey, httpOptions: { timeout: 30_000 } });
+      if (geminiClientPromiseApiKey === apiKey) {
+        geminiClient = instance;
+        geminiClientApiKey = apiKey;
+      }
+      return instance;
+    })
+    .finally(() => {
+      if (geminiClientPromise === pending) {
+        geminiClientPromise = null;
+        geminiClientPromiseApiKey = null;
+      }
+    });
+  geminiClientPromise = pending;
+  return pending;
 }
 
 class CognitionIsabellaProvider implements RuntimeProvider {
@@ -132,7 +150,7 @@ class GeminiProvider implements RuntimeProvider {
     }
 
     try {
-      const genai = getGeminiClient(apiKey);
+      const genai = await getGeminiClient(apiKey);
       const response = await genai.models.generateContent({
         model: this.model,
         contents: req.messages.map((message) => ({
