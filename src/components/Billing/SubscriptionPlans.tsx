@@ -1,51 +1,61 @@
-import React, { useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  Check,
-  Crown,
-  Loader2,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, Crown, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { authFetch } from "../../lib/auth-client";
 
-const PLAN_IDS = ["free", "plus", "premium", "vip", "enterprise"] as const;
+const PLAN_IDS = ["free", "plus", "devs", "vip", "enterprise", "custom"] as const;
 type PlanId = (typeof PLAN_IDS)[number];
-
-type Usage = {
-  messages: number;
-  images: number;
-  voiceSeconds: number;
-  agentSessions: number;
+type BillingInterval = "monthly" | "quarterly" | "annual";
+type IntervalPrice = {
+  amountMinor: number;
+  currency: string;
+  display: string;
+  billEvery: string;
+  checkoutAvailable: boolean;
+  unavailableReason: string | null;
 };
-
-type QuotaMap = Usage;
+type PriceMap = Partial<Record<BillingInterval, IntervalPrice | null>>;
+type Usage = { messages: number; images: number; voiceSeconds: number; agentSessions: number };
 
 interface PlanDto {
-  id: string;
+  id: PlanId;
   name: string;
+  description?: string;
+  unit?: "account" | "seat" | "contract";
+  checkoutEnabled?: boolean;
   monthlyUsd: number | null;
   dailyMessages: number;
   dailyImages: number;
   dailyVoiceSeconds: number;
   maxAgentSessions: number;
   features: string[];
-  checkoutUrl: string | null;
+  prices: PriceMap;
 }
-
+interface SubscriptionDto {
+  status: string;
+  billingInterval: BillingInterval;
+  amountMinor: number;
+  currency: string;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+}
 interface BillingDto {
   ok: boolean;
+  currency: string;
+  pricesIncludeTax: boolean;
   positioning: string;
+  termsVersion: string;
+  privacyVersion: string;
+  policyVersion: string;
   plans: PlanDto[];
   current: {
     plan: PlanDto;
     usage: Usage;
-    remaining: QuotaMap;
+    remaining: Usage;
     resetAt: string;
+    subscription: SubscriptionDto | null;
+    authoritySource: string;
   };
 }
-
 type LoadState =
   | { status: "idle" | "loading"; data: BillingDto | null; error: null }
   | { status: "success"; data: BillingDto; error: null }
@@ -56,389 +66,309 @@ interface SubscriptionPlansProps {
   currency?: string;
   allowedCheckoutOrigins?: readonly string[];
 }
+const INTERVALS: { id: BillingInterval; label: string; detail: string }[] = [
+  { id: "monthly", label: "Mensual", detail: "Renovación mensual" },
+  { id: "quarterly", label: "Trimestral", detail: "Cada 3 meses" },
+  { id: "annual", label: "Anual", detail: "Cobro anual" },
+];
+const PLAN_PRIORITY: Record<PlanId, number> = { free: 0, plus: 1, devs: 2, vip: 3, enterprise: 4, custom: 5 };
+const integerFormatter = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 0 });
+const safeInteger = (value: unknown, fallback = 0): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : fallback;
+const safeText = (value: unknown, fallback = "") => typeof value === "string" ? value.trim().slice(0, 500) : fallback;
+const safeInterval = (value: unknown): BillingInterval | null =>
+  value === "monthly" || value === "quarterly" || value === "annual" ? value : null;
 
-const PLAN_PRIORITY: Record<PlanId, number> = {
-  free: 0,
-  plus: 1,
-  premium: 2,
-  vip: 3,
-  enterprise: 4,
-};
-
-const DEFAULT_ALLOWED_ORIGINS = (import.meta.env.VITE_CHECKOUT_ORIGINS?.split(",") ?? [])
-  .map((origin: string) => origin.trim())
-  .filter(Boolean);
-
-const integerFormatter = new Intl.NumberFormat("es-MX", {
-  maximumFractionDigits: 0,
-});
-
-const safeInteger = (value: unknown, fallback = 0): number => {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
-};
-
-const safeText = (value: unknown, fallback = "") =>
-  typeof value === "string" ? value.trim().slice(0, 500) : fallback;
-
-const normalizePlan = (input: unknown): PlanDto | null => {
+function normalizePrice(value: unknown): IntervalPrice | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<IntervalPrice>;
+  if (!Number.isSafeInteger(raw.amountMinor) || (raw.amountMinor ?? -1) < 0) return null;
+  const currency = safeText(raw.currency, "USD").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  return {
+    amountMinor: safeInteger(raw.amountMinor),
+    currency,
+    display: safeText(raw.display),
+    billEvery: safeText(raw.billEvery),
+    checkoutAvailable: raw.checkoutAvailable === true,
+    unavailableReason: typeof raw.unavailableReason === "string" ? raw.unavailableReason.slice(0, 160) : null,
+  };
+}
+function normalizePlan(input: unknown): PlanDto | null {
   if (!input || typeof input !== "object") return null;
   const plan = input as Partial<PlanDto>;
-  const id = safeText(plan.id);
-  if (!PLAN_IDS.includes(id as PlanId)) return null;
-
-  const monthlyUsd =
-    plan.monthlyUsd === null
-      ? null
-      : typeof plan.monthlyUsd === "number" &&
-          Number.isFinite(plan.monthlyUsd) &&
-          plan.monthlyUsd >= 0 &&
-          plan.monthlyUsd <= 1_000_000
-        ? plan.monthlyUsd
-        : null;
-
+  const id = safeText(plan.id) as PlanId;
+  if (!PLAN_IDS.includes(id)) return null;
+  const monthlyUsd = plan.monthlyUsd === null
+    ? null
+    : typeof plan.monthlyUsd === "number" && Number.isFinite(plan.monthlyUsd) && plan.monthlyUsd >= 0 && plan.monthlyUsd <= 1_000_000
+      ? plan.monthlyUsd : null;
+  const rawPrices = (plan.prices ?? {}) as Record<string, unknown>;
+  const prices: PriceMap = {};
+  for (const interval of ["monthly", "quarterly", "annual"] as const) prices[interval] = normalizePrice(rawPrices[interval]);
   return {
-    id,
-    name: safeText(plan.name, id),
-    monthlyUsd,
-    dailyMessages: safeInteger(plan.dailyMessages),
-    dailyImages: safeInteger(plan.dailyImages),
-    dailyVoiceSeconds: safeInteger(plan.dailyVoiceSeconds),
-    maxAgentSessions: safeInteger(plan.maxAgentSessions),
-    features: Array.isArray(plan.features)
-      ? plan.features
-          .filter((feature): feature is string => typeof feature === "string")
-          .map((feature) => feature.trim().slice(0, 160))
-          .filter(Boolean)
-          .slice(0, 12)
-      : [],
-    checkoutUrl: normalizeCheckoutUrl(plan.checkoutUrl),
+    id, name: safeText(plan.name, id), description: safeText(plan.description),
+    unit: plan.unit === "seat" || plan.unit === "contract" ? plan.unit : "account",
+    checkoutEnabled: plan.checkoutEnabled === true, monthlyUsd,
+    dailyMessages: safeInteger(plan.dailyMessages), dailyImages: safeInteger(plan.dailyImages),
+    dailyVoiceSeconds: safeInteger(plan.dailyVoiceSeconds), maxAgentSessions: safeInteger(plan.maxAgentSessions),
+    features: Array.isArray(plan.features) ? plan.features.filter((x): x is string => typeof x === "string").map(x => x.trim().slice(0,160)).filter(Boolean).slice(0,12) : [],
+    prices,
   };
-};
-
-const normalizeCheckoutUrl = (value: unknown): string | null => {
-  if (typeof value !== "string" || value.length > 2048) return null;
-  try {
-    const url = new URL(value, window.location.origin);
-    if (url.protocol !== "https:") return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
-};
-
-const parseBilling = (input: unknown): BillingDto | null => {
+}
+function parseBilling(input: unknown): BillingDto | null {
   if (!input || typeof input !== "object") return null;
   const raw = input as Partial<BillingDto>;
   if (raw.ok !== true || !Array.isArray(raw.plans) || !raw.current) return null;
-
-  const plans = raw.plans.map(normalizePlan).filter((plan): plan is PlanDto => Boolean(plan));
+  const plans = raw.plans.map(normalizePlan).filter((p): p is PlanDto => Boolean(p));
   const currentPlan = normalizePlan(raw.current.plan);
   if (!currentPlan) return null;
-
-  const normalizeUsage = (usage: unknown): Usage => {
-    const value = (usage ?? {}) as Partial<Usage>;
-    return {
-      messages: safeInteger(value.messages),
-      images: safeInteger(value.images),
-      voiceSeconds: safeInteger(value.voiceSeconds),
-      agentSessions: safeInteger(value.agentSessions),
+  const normalizeUsage = (value: unknown): Usage => {
+    const v = (value ?? {}) as Partial<Usage>;
+    return { messages: safeInteger(v.messages), images: safeInteger(v.images), voiceSeconds: safeInteger(v.voiceSeconds), agentSessions: safeInteger(v.agentSessions) };
+  };
+  const subscriptionRaw = raw.current.subscription as Partial<SubscriptionDto> | null | undefined;
+  let subscription: SubscriptionDto | null = null;
+  if (subscriptionRaw && typeof subscriptionRaw.status === "string") {
+    const interval = safeInterval(subscriptionRaw.billingInterval);
+    if (interval) subscription = {
+      status: safeText(subscriptionRaw.status), billingInterval: interval,
+      amountMinor: safeInteger(subscriptionRaw.amountMinor), currency: safeText(subscriptionRaw.currency, "USD"),
+      currentPeriodEnd: typeof subscriptionRaw.currentPeriodEnd === "string" ? subscriptionRaw.currentPeriodEnd : null,
+      cancelAtPeriodEnd: subscriptionRaw.cancelAtPeriodEnd === true,
     };
-  };
-
+  }
   return {
-    ok: true,
-    positioning: safeText(
-      raw.positioning,
-      "Elige el nivel operativo que mejor se adapte a tu flujo.",
-    ),
-    plans,
-    current: {
-      plan: currentPlan,
-      usage: normalizeUsage(raw.current.usage),
-      remaining: normalizeUsage(raw.current.remaining),
-      resetAt: safeText(raw.current.resetAt),
-    },
+    ok: true, currency: safeText(raw.currency, "USD"), pricesIncludeTax: raw.pricesIncludeTax === true,
+    positioning: safeText(raw.positioning), termsVersion: safeText(raw.termsVersion),
+    privacyVersion: safeText(raw.privacyVersion), policyVersion: safeText(raw.policyVersion),
+    plans: plans.sort((a,b) => PLAN_PRIORITY[a.id]-PLAN_PRIORITY[b.id]),
+    current: { plan: currentPlan, usage: normalizeUsage(raw.current.usage), remaining: normalizeUsage(raw.current.remaining),
+      resetAt: safeText(raw.current.resetAt), subscription, authoritySource: safeText(raw.current.authoritySource) },
   };
-};
-
+}
 const formatCurrency = (amount: number | null, locale: string, currency: string) => {
-  if (amount === null) return "Personalizado";
-  try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 0,
-    }).format(amount);
-  } catch {
-    return `${currency} ${amount.toFixed(0)}`;
-  }
+  if (amount === null) return "Cotización";
+  try { return new Intl.NumberFormat(locale, { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount); }
+  catch { return currency + " " + amount.toFixed(2); }
 };
-
-const formatResetDate = (value: string, locale: string) => {
-  if (!value) return "reinicio no informado";
+const formatPeriod = (value: string | null, locale: string) => {
+  if (!value) return "fecha por confirmar";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "reinicio no informado";
-  return new Intl.DateTimeFormat(locale, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
+  if (Number.isNaN(date.getTime())) return "fecha por confirmar";
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
 };
-
-const isAllowedCheckoutUrl = (value: string | null, allowedOrigins: readonly string[]) => {
-  if (!value) return false;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:") return false;
-    return allowedOrigins.length === 0 || allowedOrigins.includes(url.origin);
-  } catch {
-    return false;
-  }
-};
-
 const getPlanTone = (id: string) => {
-  if (id === "plus") return "border-amber-400/60 bg-amber-400/10";
-  if (id === "premium") return "border-sky-400/40 bg-sky-400/5";
-  if (id === "enterprise") return "border-emerald-400/50 bg-emerald-400/5";
+  if (id === "plus") return "border-amber-400/50 bg-amber-400/5";
+  if (id === "devs") return "border-sky-400/40 bg-sky-400/5";
+  if (id === "vip") return "border-violet-400/40 bg-violet-400/5";
+  if (id === "enterprise") return "border-emerald-400/40 bg-emerald-400/5";
   return "border-slate-800 bg-slate-950/55";
 };
-
 const Metric = ({ label, value, tone }: { label: string; value: string; tone: string }) => (
   <div className="rounded-xl border border-slate-800/90 bg-slate-950/75 px-3 py-2">
     <dt className="text-[10px] uppercase tracking-wide text-slate-500">{label}</dt>
-    <dd className={`mt-0.5 font-mono text-sm font-bold ${tone}`}>{value}</dd>
+    <dd className={"mt-0.5 font-mono text-sm font-bold " + tone}>{value}</dd>
   </div>
 );
 
-export const SubscriptionPlans: React.FC<SubscriptionPlansProps> = ({
-  locale = "es-MX",
-  currency = "USD",
-  allowedCheckoutOrigins = DEFAULT_ALLOWED_ORIGINS,
-}) => {
+export const SubscriptionPlans: React.FC<SubscriptionPlansProps> = ({ locale = "es-MX", currency = "USD" }) => {
   const [load, setLoad] = useState<LoadState>({ status: "idle", data: null, error: null });
   const [retryNonce, setRetryNonce] = useState(0);
+  const [interval, setInterval] = useState<BillingInterval>("monthly");
+  const [pendingPlanId, setPendingPlanId] = useState<PlanId | null>(null);
+  const [acceptedAutoRenewal, setAcceptedAutoRenewal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [canceling, setCanceling] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionMessage, setActionMessage] = useState("");
 
+  const reload = useCallback(() => setRetryNonce(v => v + 1), []);
   useEffect(() => {
     const controller = new AbortController();
     let mounted = true;
-
-    setLoad((previous) => ({ status: "loading", data: previous.data, error: null }));
-
+    setLoad(previous => ({ status: "loading", data: previous.data, error: null }));
     const loadPlans = async () => {
       try {
-        const response = await authFetch("/api/v1/billing/plans", {
-          signal: controller.signal,
-          headers: { Accept: "application/json" },
-        });
-        if (!response.ok) throw new Error(`billing_http_${response.status}`);
-
-        const payload: unknown = await response.json();
-        const parsed = parseBilling(payload);
+        const response = await authFetch("/api/v1/billing/plans", { signal: controller.signal, headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error("billing_http_" + response.status);
+        const parsed = parseBilling(await response.json() as unknown);
         if (!parsed) throw new Error("billing_invalid_payload");
-        if (!mounted) return;
-        setLoad({ status: "success", data: parsed, error: null });
+        if (mounted) setLoad({ status: "success", data: parsed, error: null });
       } catch (error) {
         if (!mounted || controller.signal.aborted) return;
-        setLoad({
-          status: "error",
-          data: null,
-          error: error instanceof Error ? error.message : "billing_unknown_error",
-        });
+        setLoad({ status: "error", data: null, error: error instanceof Error ? error.message : "billing_unknown_error" });
       }
     };
-
     void loadPlans();
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
+    return () => { mounted = false; controller.abort(); };
   }, [retryNonce]);
 
   const billing = load.data;
-  const visiblePlans = useMemo(() => {
-    if (!billing) return [];
-    return billing.plans
-      .filter((plan): plan is PlanDto => PLAN_IDS.includes(plan.id as PlanId))
-      .sort((a, b) => PLAN_PRIORITY[a.id as PlanId] - PLAN_PRIORITY[b.id as PlanId]);
-  }, [billing]);
+  const visiblePlans = useMemo(() => billing?.plans ?? [], [billing]);
+  const pendingPlan = pendingPlanId ? visiblePlans.find(p => p.id === pendingPlanId) ?? null : null;
+  const pendingPrice = pendingPlan?.prices[interval] ?? null;
+  const currentSub = billing?.current.subscription ?? null;
+
+  const startCheckout = async () => {
+    if (!billing || !pendingPlan || !pendingPrice?.checkoutAvailable || !acceptedAutoRenewal || submitting) return;
+    setSubmitting(true); setActionError(""); setActionMessage("");
+    try {
+      const idempotencyKey = window.crypto.randomUUID();
+      const response = await authFetch("/api/v1/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          planId: pendingPlan.id,
+          billingInterval: interval,
+          autoRenewalConsent: true,
+          termsVersion: billing.termsVersion,
+          privacyVersion: billing.privacyVersion,
+          idempotencyKey,
+        }),
+      });
+      const payload = await response.json() as { ok?: boolean; checkoutUrl?: string; error?: { message?: string } };
+      if (!response.ok || payload.ok !== true || typeof payload.checkoutUrl !== "string") {
+        throw new Error(payload.error?.message ?? "No se pudo preparar el checkout. No se realizó ningún cobro.");
+      }
+      const url = new URL(payload.checkoutUrl);
+      if (url.protocol !== "https:" || !(url.hostname === "checkout.stripe.com" || url.hostname.endsWith(".stripe.com"))) {
+        throw new Error("El proveedor de checkout devuelto no es válido.");
+      }
+      window.location.assign(url.toString());
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "No se pudo iniciar el checkout.");
+      setSubmitting(false);
+    }
+  };
+
+  const cancelSubscription = async () => {
+    if (canceling || !currentSub || currentSub.cancelAtPeriodEnd) return;
+    setCanceling(true); setActionError(""); setActionMessage("");
+    try {
+      const response = await authFetch("/api/v1/billing/cancel", {
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: "{}",
+      });
+      const payload = await response.json() as { ok?: boolean; cancelAt?: string | null; alreadyCanceled?: boolean; error?: { message?: string } };
+      if (!response.ok || payload.ok !== true) throw new Error(payload.error?.message ?? "No se pudo confirmar la cancelación.");
+      setActionMessage(payload.alreadyCanceled ? "La cancelación ya estaba programada." : "La renovación automática quedó desactivada.");
+      setPendingPlanId(null);
+      reload();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "No se pudo cancelar la suscripción.");
+    } finally { setCanceling(false); }
+  };
 
   if (load.status === "loading" && !billing) {
-    return (
-      <section
-        className="mb-4 rounded-3xl border border-slate-800 bg-slate-950/80 p-6"
-        aria-busy="true"
-      >
-        <div className="flex items-center justify-center gap-2 text-sm text-slate-400">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          Cargando configuración de planes…
-        </div>
-      </section>
-    );
+    return <section className="mb-4 rounded-3xl border border-slate-800 bg-slate-950/80 p-6" aria-busy="true">
+      <div className="flex items-center justify-center gap-2 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Cargando planes y autoridad de suscripción…</div>
+    </section>;
   }
-
   if (load.status === "error" && !billing) {
-    return (
-      <section
-        className="mb-4 rounded-3xl border border-rose-500/30 bg-rose-950/20 p-5"
-        role="alert"
-      >
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-300" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-bold text-rose-100">No se pudieron cargar los planes</h2>
-            <p className="mt-1 text-xs text-rose-200/70">
-              La información no está disponible en este momento.
-            </p>
-            <button
-              type="button"
-              onClick={() => setRetryNonce((value) => value + 1)}
-              className="mt-3 inline-flex items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-300/10 px-3 py-2 text-xs font-bold text-rose-100 transition hover:bg-rose-300/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              Reintentar
-            </button>
-          </div>
+    return <section className="mb-4 rounded-3xl border border-rose-500/30 bg-rose-950/20 p-5" role="alert">
+      <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-300" aria-hidden="true" />
+        <div className="min-w-0 flex-1"><h2 className="text-sm font-bold text-rose-100">No se pudieron verificar los planes</h2>
+          <p className="mt-1 text-xs text-rose-200/70">Por seguridad, no se mostrarán derechos de pago sin consultar la autoridad durable.</p>
+          <button type="button" onClick={reload} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-rose-300/30 px-3 py-2 text-xs font-bold text-rose-100"><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />Reintentar</button>
         </div>
-      </section>
-    );
+      </div>
+    </section>;
   }
-
   if (!billing) return null;
 
-  const remaining = billing.current.remaining;
-  const resetLabel = formatResetDate(billing.current.resetAt, locale);
+  return <section className="mb-4 rounded-3xl border border-slate-800/80 bg-gradient-to-br from-[#081324]/95 via-[#06101E]/95 to-[#030712]/95 p-4 shadow-2xl shadow-black/30" aria-labelledby="subscription-plans-title">
+    <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2"><Crown className="h-4 w-4 text-amber-300" aria-hidden="true" />
+          <h2 id="subscription-plans-title" className="text-sm font-bold text-slate-100">Planes de Isabella Genesis</h2>
+          <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-slate-300">{billing.policyVersion}</span>
+        </div>
+        <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">{billing.positioning}</p>
+        <p className="mt-1 text-[10px] text-slate-500">Importes en USD · impuestos no incluidos · límites sujetos a política.</p>
+      </div>
+      <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4 lg:min-w-[540px]">
+        <Metric label="Mensajes disponibles" value={integerFormatter.format(billing.current.remaining.messages)} tone="text-sky-300" />
+        <Metric label="Imágenes disponibles" value={integerFormatter.format(billing.current.remaining.images)} tone="text-amber-300" />
+        <Metric label="Voz · segundos" value={integerFormatter.format(billing.current.remaining.voiceSeconds)} tone="text-pink-300" />
+        <Metric label="Plan actual" value={billing.current.plan.name} tone="text-emerald-300" />
+      </dl>
+    </div>
 
-  return (
-    <section
-      className="mb-4 rounded-3xl border border-slate-800/80 bg-gradient-to-br from-[#081324]/95 via-[#06101E]/95 to-[#030712]/95 p-4 shadow-2xl shadow-black/30"
-      aria-labelledby="subscription-plans-title"
-    >
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Crown className="h-4 w-4 text-amber-300" aria-hidden="true" />
-            <h2 id="subscription-plans-title" className="text-sm font-bold text-slate-100">
-              Planes operativos Isabella AI
-            </h2>
-            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-mono text-emerald-300">
-              Cuota diaria activa
-            </span>
+    {billing.current.authoritySource === "legacy_unverified" && <p className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-xs text-amber-100" role="status">La asignación de pago anterior no está respaldada por una suscripción verificada. Se aplica Free hasta reconciliar el pago con Stripe.</p>}
+    {actionError && <p className="mt-3 rounded-xl border border-rose-400/30 bg-rose-400/5 p-3 text-xs text-rose-100" role="alert">{actionError}</p>}
+    {actionMessage && <p className="mt-3 rounded-xl border border-emerald-400/30 bg-emerald-400/5 p-3 text-xs text-emerald-100" role="status">{actionMessage}</p>}
+
+    <div className="mt-5 flex flex-wrap items-center gap-2" aria-label="Periodicidad de facturación">
+      {INTERVALS.map(item => <button key={item.id} type="button" aria-pressed={interval === item.id} onClick={() => setInterval(item.id)}
+        className={"rounded-xl border px-4 py-2 text-xs font-bold transition " + (interval === item.id ? "border-amber-300 bg-amber-300 text-slate-950" : "border-slate-700 text-slate-300 hover:border-slate-500")}>
+        {item.label}
+      </button>)}
+      <span className="ml-1 text-[11px] text-slate-500">{INTERVALS.find(i => i.id === interval)?.detail}</span>
+    </div>
+
+    <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {visiblePlans.map(plan => {
+        const isCurrent = plan.id === billing.current.plan.id;
+        const price = plan.prices[interval] ?? null;
+        const selectable = plan.checkoutEnabled && price?.checkoutAvailable === true;
+        return <article key={plan.id} className={"relative flex min-h-[270px] flex-col rounded-2xl border p-4 " + getPlanTone(plan.id) + (isCurrent ? " ring-1 ring-emerald-400/50" : "")}>
+          {isCurrent && <span className="absolute right-3 top-3 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-300">Actual</span>}
+          <div className="flex items-center justify-between gap-2 pr-12">
+            <h3 className="text-sm font-bold text-slate-100">{plan.name}</h3>
+            {plan.id === "plus" && <Sparkles className="h-4 w-4 text-amber-300" aria-label="Plan destacado" />}
+            {plan.id === "enterprise" && <ShieldCheck className="h-4 w-4 text-emerald-300" aria-label="Plan empresarial" />}
           </div>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
-            {billing.positioning}
+          <p className="mt-1 text-xs text-slate-400">{plan.description}</p>
+          <p className="mt-3 text-2xl font-black text-white">
+            {price ? formatCurrency(price.amountMinor / 100, locale, currency) : plan.id === "free" ? formatCurrency(0, locale, currency) : "Cotización"}
           </p>
-          <p className="mt-1 text-[10px] text-slate-500">Reinicio estimado: {resetLabel}</p>
-        </div>
+          {price && <p className="mt-0.5 text-[11px] text-slate-400">{price.billEvery}{plan.unit === "seat" ? " · por asiento" : ""}</p>}
+          {plan.unit === "contract" && <p className="mt-0.5 text-[11px] text-slate-400">Contrato y alcance definidos con el equipo comercial.</p>}
+          <p className="mt-2 text-[11px] font-mono leading-relaxed text-slate-400">{integerFormatter.format(plan.dailyMessages)} mensajes · {integerFormatter.format(plan.dailyImages)} imágenes/día</p>
+          <ul className="mt-3 flex-1 space-y-1.5 text-[11px] text-slate-300" aria-label={"Características de " + plan.name}>
+            {plan.features.slice(0, 5).map((feature, index) => <li key={plan.id + "-" + index} className="flex gap-1.5 leading-relaxed"><Check className="mt-0.5 h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" /><span>{feature}</span></li>)}
+          </ul>
+          {plan.id === "free" ? <span className="mt-4 block rounded-xl border border-slate-800 px-3 py-2 text-center text-xs text-slate-400">Acceso gratuito</span>
+            : selectable ? <button type="button" onClick={() => { setPendingPlanId(plan.id); setAcceptedAutoRenewal(false); setActionError(""); }}
+              className="mt-4 block w-full rounded-xl border border-amber-400/40 bg-amber-400 px-3 py-2 text-center text-xs font-black text-slate-950 transition hover:bg-amber-300">
+              Elegir {plan.name}
+            </button>
+            : <span className="mt-4 block rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-center text-[11px] text-slate-500">{plan.id === "enterprise" || plan.id === "custom" ? "Activación comercial / contrato" : price?.unavailableReason ?? "Activación no disponible"}</span>}
+        </article>;
+      })}
+    </div>
 
-        <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4 lg:min-w-[540px]">
-          <Metric
-            label="Mensajes"
-            value={integerFormatter.format(remaining.messages)}
-            tone="text-sky-300"
-          />
-          <Metric
-            label="Imágenes"
-            value={integerFormatter.format(remaining.images)}
-            tone="text-amber-300"
-          />
-          <Metric
-            label="Voz · segundos"
-            value={integerFormatter.format(remaining.voiceSeconds)}
-            tone="text-pink-300"
-          />
-          <Metric label="Plan actual" value={billing.current.plan.name} tone="text-emerald-300" />
-        </dl>
+    {currentSub && <div className="mt-5 flex flex-col gap-2 rounded-2xl border border-slate-700 bg-slate-900/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div><p className="text-sm font-semibold text-slate-100">Estado de suscripción: {currentSub.status}</p>
+        <p className="mt-1 text-xs text-slate-400">{currentSub.cancelAtPeriodEnd ? "Renovación desactivada. El acceso pagado termina en " : "Próxima renovación o fin del período: "}{formatPeriod(currentSub.currentPeriodEnd, locale)}.</p>
       </div>
+      {!currentSub.cancelAtPeriodEnd && <button type="button" onClick={cancelSubscription} disabled={canceling} className="inline-flex min-h-10 items-center justify-center rounded-xl border border-rose-400/40 px-4 py-2 text-xs font-bold text-rose-100 disabled:opacity-50">{canceling ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}Cancelar renovación</button>}
+    </div>}
 
-      {load.status === "error" && billing && (
-        <div
-          className="mt-3 flex items-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-[11px] text-amber-200"
-          role="status"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          Mostrando la última información válida.
+    {pendingPlan && pendingPrice && <div className="mt-5 rounded-2xl border border-amber-300/40 bg-slate-950/90 p-4" role="dialog" aria-modal="false" aria-labelledby="subscription-consent-title">
+      <div className="flex items-start justify-between gap-3">
+        <div><h3 id="subscription-consent-title" className="text-sm font-bold text-white">Confirmar suscripción: {pendingPlan.name}</h3>
+          <p className="mt-1 text-xs text-slate-300">Cobro de {formatCurrency(pendingPrice.amountMinor / 100, locale, currency)} {pendingPrice.billEvery}. Renovación automática hasta cancelar. Los impuestos aplicables se calcularán en checkout.</p>
+          <p className="mt-1 text-[11px] text-slate-400">La periodicidad, el importe y la fecha del siguiente cobro se mostrarán antes de confirmar en Stripe.</p>
         </div>
-      )}
-
-      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-        {visiblePlans.map((plan) => {
-          const isCurrent = plan.id === billing.current.plan.id;
-          const isHighlighted = plan.id === "plus";
-          const checkoutAllowed = isAllowedCheckoutUrl(plan.checkoutUrl, allowedCheckoutOrigins);
-
-          return (
-            <article
-              key={plan.id}
-              className={`relative flex min-h-[250px] flex-col rounded-2xl border p-3 transition duration-300 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/20 ${getPlanTone(plan.id)} ${isCurrent ? "ring-1 ring-emerald-400/50" : ""}`}
-            >
-              {isCurrent && (
-                <span className="absolute right-3 top-3 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-300">
-                  Actual
-                </span>
-              )}
-
-              <div className="flex items-center justify-between gap-2 pr-12">
-                <h3 className="truncate text-sm font-bold text-slate-100">{plan.name}</h3>
-                {isHighlighted && (
-                  <Sparkles
-                    className="h-4 w-4 shrink-0 text-amber-300"
-                    aria-label="Plan destacado"
-                  />
-                )}
-                {plan.id === "enterprise" && (
-                  <ShieldCheck
-                    className="h-4 w-4 shrink-0 text-emerald-300"
-                    aria-label="Plan empresarial"
-                  />
-                )}
-              </div>
-
-              <p className="mt-2 text-2xl font-black text-white">
-                {formatCurrency(plan.monthlyUsd, locale, currency)}
-                {plan.monthlyUsd !== null && (
-                  <span className="text-xs font-medium text-slate-400">/mes</span>
-                )}
-              </p>
-
-              <p className="mt-1 text-[11px] font-mono leading-relaxed text-slate-400">
-                {integerFormatter.format(plan.dailyMessages)} mensajes ·{" "}
-                {integerFormatter.format(plan.dailyImages)} imágenes/día
-              </p>
-
-              <ul
-                className="mt-3 flex-1 space-y-1.5 text-[11px] text-slate-300"
-                aria-label={`Características de ${plan.name}`}
-              >
-                {plan.features.slice(0, 5).map((feature, index) => (
-                  <li
-                    key={`${plan.id}-${index}-${feature}`}
-                    className="flex gap-1.5 leading-relaxed"
-                  >
-                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
-                    <span>{feature}</span>
-                  </li>
-                ))}
-              </ul>
-
-              {checkoutAllowed ? (
-                <a
-                  href={plan.checkoutUrl ?? undefined}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  referrerPolicy="no-referrer"
-                  className="mt-3 block rounded-xl border border-amber-400/40 bg-amber-400 px-3 py-2 text-center text-xs font-black text-slate-950 transition hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200"
-                >
-                  Activar plan
-                </a>
-              ) : (
-                <span className="mt-3 block rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-center text-[11px] text-slate-500">
-                  Activación no disponible
-                </span>
-              )}
-            </article>
-          );
-        })}
+        <button type="button" aria-label="Cerrar confirmación" onClick={() => { setPendingPlanId(null); setAcceptedAutoRenewal(false); }} className="rounded-lg p-1 text-slate-400 hover:text-white"><X className="h-4 w-4" aria-hidden="true" /></button>
       </div>
-    </section>
-  );
+      <label className="mt-4 flex cursor-pointer items-start gap-3 text-xs leading-5 text-slate-200">
+        <input type="checkbox" checked={acceptedAutoRenewal} onChange={event => setAcceptedAutoRenewal(event.target.checked)} className="mt-1 h-4 w-4 accent-amber-300" />
+        <span>Acepto las condiciones de suscripción y el aviso de privacidad, y doy mi consentimiento expreso e informado para el cobro recurrente de {formatCurrency(pendingPrice.amountMinor / 100, locale, currency)} {pendingPrice.billEvery} hasta que cancele.</span>
+      </label>
+      <div className="mt-3 flex flex-wrap gap-3 text-[11px]">
+        <a className="underline text-sky-300" href="https://github.com/OsoPanda1/isabella-ai-tina/blob/feat/genesis-runtime-governance-2027-01-01/docs/legal/SUBSCRIPTION_TERMS_MX.md" target="_blank" rel="noreferrer">Condiciones (borrador)</a>
+        <a className="underline text-sky-300" href="https://github.com/OsoPanda1/isabella-ai-tina/blob/feat/genesis-runtime-governance-2027-01-01/docs/legal/BILLING_PRIVACY_NOTICE.md" target="_blank" rel="noreferrer">Privacidad de facturación (borrador)</a>
+      </div>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <button type="button" onClick={() => { setPendingPlanId(null); setAcceptedAutoRenewal(false); }} className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200">Volver</button>
+        <button type="button" disabled={!acceptedAutoRenewal || submitting} onClick={() => void startCheckout()} className="inline-flex items-center justify-center rounded-xl bg-amber-300 px-4 py-2 text-xs font-black text-slate-950 disabled:cursor-not-allowed disabled:opacity-40">
+          {submitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}Continuar a Stripe
+        </button>
+      </div>
+    </div>}
+
+    <p className="mt-4 text-[10px] leading-relaxed text-slate-500">Las condiciones y el aviso de privacidad están en revisión legal. No se efectuará un cobro si falta la configuración de pagos, fiscalidad, persistencia o notificaciones exigida por la política operativa.</p>
+  </section>;
 };
