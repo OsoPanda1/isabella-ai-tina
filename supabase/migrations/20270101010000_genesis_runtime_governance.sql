@@ -1,6 +1,6 @@
 -- Genesis CAR / permit / audit / memory-lineage / outbox schema.
 CREATE TABLE IF NOT EXISTS genesis_action_permits (
- id uuid PRIMARY KEY, action_hash char(64) NOT NULL CHECK(action_hash ~ '^[a-f0-9]{64}$'),
+ id uuid PRIMARY KEY, tenant_id text NOT NULL, action_hash char(64) NOT NULL CHECK(action_hash ~ '^[a-f0-9]{64}$'),
  policy_hash char(64) NOT NULL CHECK(policy_hash ~ '^[a-f0-9]{64}$'), policy_epoch bigint NOT NULL CHECK(policy_epoch>=0),
  premises_hash char(64) NOT NULL CHECK(premises_hash ~ '^[a-f0-9]{64}$'), subject text NOT NULL,
  issued_at timestamptz NOT NULL, expires_at timestamptz NOT NULL CHECK(expires_at>issued_at),
@@ -9,11 +9,11 @@ CREATE TABLE IF NOT EXISTS genesis_action_permits (
 );
 CREATE INDEX IF NOT EXISTS genesis_action_permits_live_idx ON genesis_action_permits(expires_at) WHERE consumed_at IS NULL AND revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS genesis_audit_events (
- event_index bigserial PRIMARY KEY,event_id uuid NOT NULL UNIQUE,created_at timestamptz NOT NULL DEFAULT now(),
+ event_index bigserial PRIMARY KEY,event_id uuid NOT NULL UNIQUE,tenant_id text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),
  action_hash char(64) NOT NULL,policy_hash char(64) NOT NULL,verdict text NOT NULL CHECK(verdict IN('ALLOW','DENY','DEFER','NO_VERDICT')),
  reason text NOT NULL,output_hash char(64),previous_hash char(64) NOT NULL,event_hash char(64) NOT NULL UNIQUE,signer_id text,signature text
 );
-CREATE INDEX IF NOT EXISTS genesis_audit_action_idx ON genesis_audit_events(action_hash);
+CREATE INDEX IF NOT EXISTS genesis_audit_action_idx ON genesis_audit_events(tenant_id,action_hash);
 CREATE TABLE IF NOT EXISTS genesis_memory_lineage (
  id uuid PRIMARY KEY,tenant_id text NOT NULL,authority text NOT NULL CHECK(authority IN('SYSTEM_INTERNAL','TRUSTED_USER','UNTRUSTED_EXTERNAL')),
  content_hash char(64) NOT NULL,source_hash char(64) NOT NULL,parent_ids uuid[] NOT NULL DEFAULT '{}',lineage_hash char(64) NOT NULL,created_at timestamptz NOT NULL DEFAULT now()
