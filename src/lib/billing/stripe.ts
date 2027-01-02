@@ -8,28 +8,21 @@ import { claimWebhookEvent, markWebhookFailed, markWebhookProcessed } from "../e
 import { createHash } from "node:crypto";
 
 type StripeClient = Stripe | null;
-type PriceObject = Stripe.Price;
-
 export interface BillingAmount {
   label: string;
   amountCents: number;
   envVar: string;
 }
 
-export const STRIPE_CATALOG: Record<"plus" | "premium" | "vip" | "enterprise", BillingAmount> = {
-  plus: { label: "Isabella Plus", amountCents: 1500, envVar: "STRIPE_PRICE_PLUS" },
-  premium: { label: "Isabella Premium", amountCents: 2249, envVar: "STRIPE_PRICE_PREMIUM" },
-  vip: { label: "Isabella VIP", amountCents: 3749, envVar: "STRIPE_PRICE_VIP" },
-  enterprise: {
-    label: "Isabella Enterprise",
-    amountCents: 11250,
-    envVar: "STRIPE_PRICE_ENTERPRISE",
-  },
+export const STRIPE_CATALOG: Record<"plus" | "premium" | "devs" | "vip" | "enterprise", BillingAmount> = {
+  plus: { label: "Isabella Plus", amountCents: 2300, envVar: "STRIPE_PRICE_PLUS_MONTHLY" },
+  premium: { label: "Isabella Devs (legacy alias)", amountCents: 2875, envVar: "STRIPE_PRICE_DEVS_MONTHLY" },
+  devs: { label: "Isabella Devs", amountCents: 2875, envVar: "STRIPE_PRICE_DEVS_MONTHLY" },
+  vip: { label: "Isabella VIP", amountCents: 11500, envVar: "STRIPE_PRICE_VIP_MONTHLY" },
+  enterprise: { label: "Isabella Enterprise (per seat)", amountCents: 14375, envVar: "STRIPE_PRICE_ENTERPRISE_MONTHLY" },
 };
 
-const PAID_PLANS: Array<keyof typeof STRIPE_CATALOG> = ["plus", "premium", "vip", "enterprise"];
 let stripeClient: StripeClient = null;
-let catalogReady = false;
 
 export function getStripe(): StripeClient {
   if (stripeClient) return stripeClient;
@@ -49,13 +42,6 @@ export function getStripe(): StripeClient {
 
 export function stripeEnabled(): boolean {
   return Boolean(process.env.STRIPE_SECRET_KEY && getStripe());
-}
-
-function priceFromEnv(planId: keyof typeof STRIPE_CATALOG): PriceObject | null {
-  const client = getStripe();
-  if (!client) return null;
-  const priceId = process.env[STRIPE_CATALOG[planId].envVar];
-  return priceId ? ({ id: priceId } as PriceObject) : null;
 }
 
 function configuredValue(key: string): string | undefined {
@@ -89,7 +75,6 @@ export async function ensureStripeCatalog(): Promise<boolean> {
       if (!(await verifyCanonicalStripePrice(plan.id, interval))) return false;
     }
   }
-  catalogReady = true;
   return true;
 }
 
@@ -148,44 +133,16 @@ export async function createStripeSubscriptionCheckout(input: {
   }
 }
 
+/**
+ * Legacy API intentionally fails closed because its signature has no billing interval
+ * or explicit renewal-consent evidence. Use createSubscriptionCheckout instead.
+ */
 export async function createStripeCheckoutSession(
-  planId: IsabellaPlanId,
-  clientReferenceId: string,
-  idempotencyKey?: string,
+  _planId: IsabellaPlanId,
+  _clientReferenceId: string,
+  _idempotencyKey?: string,
 ): Promise<{ url: string } | null> {
-  const client = getStripe();
-  if (!client || planId === "free" || planId === "custom" || !(planId in STRIPE_CATALOG))
-    return null;
-  if (!(await ensureStripeCatalog())) return null;
-  const price = priceFromEnv(planId as keyof typeof STRIPE_CATALOG);
-  if (!price) return null;
-
-  const base =
-    process.env.BILLING_CHECKOUT_BASE_URL ||
-    process.env.VITE_PUBLIC_APP_URL ||
-    "http://localhost:3000";
-  const stableIdempotencyKey =
-    idempotencyKey?.trim() ||
-    `checkout:${createHash("sha256").update(`${clientReferenceId}:${planId}`).digest("hex")}`;
-  try {
-    const session = await client.checkout.sessions.create(
-      {
-        mode: "subscription",
-        line_items: [{ price: price.id, quantity: 1 }],
-        client_reference_id: clientReferenceId,
-        metadata: { planId, userId: clientReferenceId },
-        success_url: `${base}/billing/result?session_id={CHECKOUT_SESSION_ID}&status=success`,
-        cancel_url: `${base}/billing/result?status=cancelled`,
-        allow_promotion_codes: true,
-        billing_address_collection: "auto",
-        payment_method_collection: "if_required",
-      },
-      { idempotencyKey: stableIdempotencyKey },
-    );
-    return session.url ? { url: session.url } : null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 async function persistVerifiedStripeSubscription(subscription: Stripe.Subscription): Promise<void> {
@@ -204,7 +161,7 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
   const spec = getIntervalPrice(planId, billingInterval);
   if (!price || !spec?.envVar) throw new Error("SUBSCRIPTION_PRICE_UNSUPPORTED");
   const expectedId = configuredValue(spec.envVar);
-  if (!expectedId || price.id !== expectedId || price.active !== true ||
+  if (!expectedId || price.id !== expectedId ||
       price.currency.toLowerCase() !== spec.currency || price.unit_amount !== spec.amountMinor ||
       price.recurring?.interval !== spec.stripeInterval ||
       (price.recurring?.interval_count ?? 1) !== spec.stripeIntervalCount) {
