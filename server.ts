@@ -465,9 +465,12 @@ async function tryGeminiInference(params: {
   const startedAt = performance.now();
   const budgetMs = 22_000;
   const perModelTimeoutMs = 10_000;
-  let retryUsed = false;
   let lastError: unknown = null;
 
+  // Do not retry the same model before attempting fallback models. With the SDK
+  // timeout and this shared budget, every attempt is bounded and a transient
+  // failure can move to another provider model instead of consuming the budget
+  // in a duplicate call.
   for (const model of modelsToTry) {
     if (performance.now() - startedAt + perModelTimeoutMs > budgetMs) break;
     try {
@@ -479,43 +482,13 @@ async function tryGeminiInference(params: {
       return { response, modelUsed: model };
     } catch (err: unknown) {
       lastError = err;
-      const message = toErrorMessage(err) || String(err);
-      const transient =
-        message.includes("503") ||
-        message.includes("UNAVAILABLE") ||
-        message.includes("429") ||
-        message.includes("RESOURCE_EXHAUSTED") ||
-        message.includes("TIMEOUT") ||
-        message.includes("timed out");
-
-      // Retry at most once across the whole cascade. That bounds worst-case
-      // waiting while preserving recovery from a transient rate limit.
-      if (
-        transient &&
-        !retryUsed &&
-        performance.now() - startedAt + 250 + perModelTimeoutMs <= budgetMs
-      ) {
-        retryUsed = true;
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        if (performance.now() - startedAt < budgetMs) {
-          try {
-            const response = await ai.models.generateContent({
-              model,
-              contents: params.contents,
-              config: params.config,
-            });
-            return { response, modelUsed: model };
-          } catch (retryError: unknown) {
-            lastError = retryError;
-          }
-        }
-      }
     }
   }
 
   log.warn("gemini_cascade_exhausted", {
     error: toErrorMessage(lastError),
     elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    attempts: modelsToTry.length,
   });
   return null;
 }
