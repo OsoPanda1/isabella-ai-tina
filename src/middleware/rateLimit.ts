@@ -54,9 +54,7 @@ function requireDistributed(): boolean {
 }
 
 type RedisLike = {
-  incr(key: string): Promise<number>;
-  expire(key: string, seconds: number): Promise<unknown>;
-  ttl(key: string): Promise<number>;
+  eval(script: string, numberOfKeys: number, ...args: Array<string | number>): Promise<unknown>;
 };
 
 let directClient: RedisLike | null = null;
@@ -107,30 +105,46 @@ function clientKey(req: Request): string {
   return `rl:v2:${tenant}:${subject}`;
 }
 
+const RATE_LIMIT_LUA = `
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then redis.call("EXPIRE", KEYS[1], ARGV[1]) end
+local ttl = redis.call("TTL", KEYS[1])
+return {count, ttl}
+`;
+
+function toBucket(result: unknown): Bucket {
+  if (!Array.isArray(result) || result.length < 2) {
+    throw new Error("Redis rate-limit script returned an invalid response");
+  }
+  const count = Number(result[0]);
+  const ttl = Number(result[1]);
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(ttl)) {
+    throw new Error("Redis rate-limit script returned invalid counters");
+  }
+  return { count, resetAt: Date.now() + Math.max(1, ttl) * 1000 };
+}
+
 async function directRedisIncrement(key: string): Promise<Bucket | null> {
   const client = getDirectRedis();
   if (!client) return null;
-  const count = await client.incr(key);
-  if (count === 1) await client.expire(key, 60);
-  const ttl = await client.ttl(key).catch(() => 60);
-  return { count, resetAt: Date.now() + Math.max(1, ttl) * 1000 };
+  return toBucket(await client.eval(RATE_LIMIT_LUA, 1, key, 60));
 }
 
 async function upstashIncrement(key: string): Promise<Bucket | null> {
   if (!UPSTASH_URL || !UPSTASH_TOKEN) return null;
-  const encoded = encodeURIComponent(key);
-  const auth = { Authorization: `Bearer ${UPSTASH_TOKEN}` };
-  const incrResponse = await fetch(`${UPSTASH_URL}/incr/${encoded}`, { headers: auth });
-  if (!incrResponse.ok) throw new Error("Redis rate-limit backend unavailable");
-  const incr = (await incrResponse.json()) as { result?: number };
-  if (incr.result === 1) {
-    const expireResponse = await fetch(`${UPSTASH_URL}/expire/${encoded}/60`, { headers: auth });
-    if (!expireResponse.ok) throw new Error("Redis expiry configuration failed");
-  }
-  const ttlResponse = await fetch(`${UPSTASH_URL}/ttl/${encoded}`, { headers: auth });
-  if (!ttlResponse.ok) throw new Error("Redis TTL lookup failed");
-  const ttl = ((await ttlResponse.json()) as { result?: number }).result ?? 60;
-  return { count: incr.result ?? 1, resetAt: Date.now() + Math.max(1, ttl) * 1000 };
+  const response = await fetch(UPSTASH_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${UPSTASH_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(["EVAL", RATE_LIMIT_LUA, "1", key, "60"]),
+    signal: AbortSignal.timeout(2500),
+  });
+  if (!response.ok) throw new Error("Redis rate-limit backend unavailable");
+  const payload = (await response.json()) as { result?: unknown; error?: string };
+  if (payload.error) throw new Error("Redis rate-limit script failed");
+  return toBucket(payload.result);
 }
 
 async function redisIncrement(key: string): Promise<Bucket | null> {
