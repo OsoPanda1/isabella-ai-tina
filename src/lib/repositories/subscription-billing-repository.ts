@@ -25,13 +25,14 @@ function mapSubscription(row:Record<string,unknown>):SubscriptionRecord{
     amountMinor:Number(row.amount_minor),quantity:Number(row.quantity),stripeCustomerId:row.stripe_customer_id?String(row.stripe_customer_id):null,
     stripeSubscriptionId:String(row.stripe_subscription_id),stripePriceId:String(row.stripe_price_id),
     currentPeriodStart:row.current_period_start?new Date(String(row.current_period_start)).toISOString():null,
-    currentPeriodEnd:row.current_period_end?new Date(String(row.current_period_end)).toISOString():null,cancelAtPeriodEnd:row.cancel_at_period_end===true};
+    currentPeriodEnd:row.current_period_end?new Date(String(row.current_period_end)).toISOString():null,cancelAtPeriodEnd:row.cancel_at_period_end===true,
+    pastDueSince:row.past_due_since?new Date(String(row.past_due_since)).toISOString():null};
 }
 export async function getEffectiveSubscriptionPlan(tenantId:string,userId:string):Promise<{
   planId:CanonicalPlanId;source:"active_subscription"|"free_default"|"legacy_unverified";subscription:SubscriptionRecord|null;
 }>{
  return withTenant(tenantId,async(client)=>{
-  const result=await client.query("SELECT * FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND ((status IN ('active','trialing') AND (current_period_end IS NULL OR current_period_end>NOW())) OR (status='past_due' AND current_period_end>NOW()-INTERVAL '3 days')) ORDER BY updated_at DESC LIMIT 1",[tenantId,userId]);
+  const result=await client.query("SELECT * FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND ((status IN ('active','trialing') AND current_period_end>NOW()) OR (status='past_due' AND past_due_since>NOW()-INTERVAL '3 days')) ORDER BY updated_at DESC LIMIT 1",[tenantId,userId]);
   if(result.rows[0]){const subscription=mapSubscription(result.rows[0]);return {planId:subscription.planId,source:"active_subscription" as const,subscription}}
   const legacy=await client.query("SELECT plan_id FROM subscription_plans WHERE user_id=$1 LIMIT 1",[userId]);
   if(legacy.rows[0]&&normalizePlanId(legacy.rows[0].plan_id)!=="free")return {planId:"free" as const,source:"legacy_unverified" as const,subscription:null};
@@ -53,10 +54,10 @@ export async function recordSubscriptionConsent(input:{
 }
 export async function upsertStripeSubscription(input:StripeSubscriptionUpsert):Promise<void>{
  await withTenant(input.tenantId,async(client)=>{
-  const result=await client.query("INSERT INTO isabella_subscriptions(tenant_id,user_id,plan_id,billing_interval,status,currency,amount_minor,quantity,stripe_customer_id,stripe_subscription_id,stripe_price_id,current_period_start,current_period_end,cancel_at_period_end,canceled_at,ended_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW()) ON CONFLICT(stripe_subscription_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,billing_interval=EXCLUDED.billing_interval,status=EXCLUDED.status,currency=EXCLUDED.currency,amount_minor=EXCLUDED.amount_minor,quantity=EXCLUDED.quantity,stripe_customer_id=EXCLUDED.stripe_customer_id,stripe_price_id=EXCLUDED.stripe_price_id,current_period_start=EXCLUDED.current_period_start,current_period_end=EXCLUDED.current_period_end,cancel_at_period_end=EXCLUDED.cancel_at_period_end,canceled_at=EXCLUDED.canceled_at,ended_at=EXCLUDED.ended_at,updated_at=NOW() WHERE isabella_subscriptions.tenant_id=EXCLUDED.tenant_id AND isabella_subscriptions.user_id=EXCLUDED.user_id RETURNING id",
-  [input.tenantId,input.userId,input.planId,input.billingInterval,input.status,input.currency,input.amountMinor,input.quantity,input.stripeCustomerId,input.stripeSubscriptionId,input.stripePriceId,input.currentPeriodStart,input.currentPeriodEnd,input.cancelAtPeriodEnd,input.canceledAt,input.endedAt]);
+  const result=await client.query("INSERT INTO isabella_subscriptions(tenant_id,user_id,plan_id,billing_interval,status,currency,amount_minor,quantity,stripe_customer_id,stripe_subscription_id,stripe_price_id,current_period_start,current_period_end,cancel_at_period_end,canceled_at,ended_at,past_due_since,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW()) ON CONFLICT(stripe_subscription_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,billing_interval=EXCLUDED.billing_interval,status=EXCLUDED.status,currency=EXCLUDED.currency,amount_minor=EXCLUDED.amount_minor,quantity=EXCLUDED.quantity,stripe_customer_id=EXCLUDED.stripe_customer_id,stripe_price_id=EXCLUDED.stripe_price_id,current_period_start=EXCLUDED.current_period_start,current_period_end=EXCLUDED.current_period_end,cancel_at_period_end=EXCLUDED.cancel_at_period_end,canceled_at=EXCLUDED.canceled_at,ended_at=EXCLUDED.ended_at,past_due_since=CASE WHEN EXCLUDED.status='past_due' THEN COALESCE(isabella_subscriptions.past_due_since,EXCLUDED.past_due_since,NOW()) ELSE NULL END,updated_at=NOW() WHERE isabella_subscriptions.tenant_id=EXCLUDED.tenant_id AND isabella_subscriptions.user_id=EXCLUDED.user_id RETURNING id",
+  [input.tenantId,input.userId,input.planId,input.billingInterval,input.status,input.currency,input.amountMinor,input.quantity,input.stripeCustomerId,input.stripeSubscriptionId,input.stripePriceId,input.currentPeriodStart,input.currentPeriodEnd,input.cancelAtPeriodEnd,input.canceledAt,input.endedAt,input.pastDueSince]);
   if(result.rowCount!==1)throw new Error("SUBSCRIPTION_IDENTITY_BINDING_MISMATCH");
-  const effective=input.status==="active"||input.status==="trialing"||input.status==="past_due";
+  const effective=(input.status==="active"||input.status==="trialing")&&input.currentPeriodEnd!==null&&input.currentPeriodEnd.getTime()>Date.now();
   await client.query("INSERT INTO subscription_plans(user_id,plan_id,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(user_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,updated_at=NOW()",[input.userId,effective?input.planId:"free"]);
  });
 }
