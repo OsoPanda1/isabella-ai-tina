@@ -145,7 +145,7 @@ export async function createStripeCheckoutSession(
   return null;
 }
 
-async function persistVerifiedStripeSubscription(subscription: Stripe.Subscription): Promise<void> {
+async function persistVerifiedStripeSubscription(subscription: Stripe.Subscription, statusOverride?: DurableSubscriptionStatus): Promise<void> {
   const client = getStripe();
   if (!client) throw new Error("STRIPE_UNAVAILABLE");
   const metadata = subscription.metadata ?? {};
@@ -173,7 +173,7 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
   const period = subscription as unknown as { current_period_start?: number; current_period_end?: number; canceled_at?: number | null; ended_at?: number | null };
   const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? null;
   await upsertStripeSubscription({
-    tenantId, userId, planId, billingInterval, status: subscription.status as DurableSubscriptionStatus,
+    tenantId, userId, planId, billingInterval, status: statusOverride ?? subscription.status as DurableSubscriptionStatus,
     currency: price.currency.toLowerCase(), amountMinor: (price.unit_amount ?? 0) * (subscription.items.data[0]?.quantity ?? 1),
     quantity: subscription.items.data[0]?.quantity ?? 1, stripeCustomerId: customerId,
     stripeSubscriptionId: subscription.id, stripePriceId: price.id,
@@ -182,6 +182,7 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
     cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
     canceledAt: typeof period.canceled_at === "number" ? new Date(period.canceled_at * 1000) : null,
     endedAt: typeof period.ended_at === "number" ? new Date(period.ended_at * 1000) : null,
+    pastDueSince: (statusOverride ?? subscription.status) === "past_due" ? new Date() : null,
   });
 }
 
@@ -241,7 +242,8 @@ export async function handleStripeWebhook(
       const subscriptionId = stripeSubscriptionIdFromInvoice(event.data.object);
       if (subscriptionId) {
         const subscription = await client.subscriptions.retrieve(subscriptionId);
-        await persistVerifiedStripeSubscription(subscription);
+        const forcePastDue = event.type === "invoice.payment_failed" || event.type === "invoice.payment_action_required";
+        await persistVerifiedStripeSubscription(subscription, forcePastDue ? "past_due" : undefined);
       }
     }
     await markWebhookProcessed(claim.id);
