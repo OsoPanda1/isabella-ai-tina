@@ -5,7 +5,7 @@ import { billingRequestHash } from "../billing-guard";
 import { reserveCheckoutIdempotency, completeCheckoutIdempotency, releaseCheckoutIdempotency } from "../repositories/billing-security-repository";
 import { getEffectiveSubscriptionPlan, hasOpenSubscription, getSubscriptionForUser, recordSubscriptionConsent, setSubscriptionCancellation } from "../repositories/subscription-billing-repository";
 import { getIntervalPrice, getSubscriptionPlan, isBillingInterval, isPaidPlan, normalizePlanId, SUBSCRIPTION_TERMS_VERSION, BILLING_PRIVACY_VERSION, type BillingInterval, type CanonicalPlanId } from "./subscription-catalog";
-import { createStripeSubscriptionCheckout, getStripe, verifyCanonicalStripePrice } from "./stripe";
+import { createStripeSubscriptionCheckout, getStripe } from "./stripe";
 
 export const SubscriptionCheckoutSchema = z.object({
   planId: z.enum(["plus", "devs", "vip"]),
@@ -65,7 +65,6 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
   }
   const stripe=getStripe();
   if(!stripe)throw new SubscriptionServiceError("STRIPE_UNAVAILABLE",503);
-  if(!(await verifyCanonicalStripePrice(planId,input.interval)))throw new SubscriptionServiceError("STRIPE_PRICE_MISMATCH_OR_UNAVAILABLE",503);
   const quantity=1;
   const requestHash=billingRequestHash({tenantId:input.tenantId,userId:input.userId,planId,interval:input.interval,quantity,amountMinor:price.amountMinor,termsVersion:input.termsVersion,privacyVersion:input.privacyVersion,autoRenewal:true});
   let reservation:{created:boolean;sessionId:string|null;checkoutUrl:string|null};
@@ -91,7 +90,7 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
       idempotencyKey:"subscription:"+input.tenantId+":"+input.userId+":"+input.idempotencyKey,
       termsVersion:input.termsVersion,privacyVersion:input.privacyVersion,
     });
-    if(!session)throw new SubscriptionServiceError("STRIPE_CHECKOUT_UNAVAILABLE",503);
+    if(!session)throw new SubscriptionServiceError("STRIPE_PRICE_MISMATCH_OR_CHECKOUT_UNAVAILABLE",503);
     await completeCheckoutIdempotency({tenantId:input.tenantId,operation:"subscription-checkout",idempotencyKey:input.idempotencyKey,sessionId:session.id,checkoutUrl:session.url});
     return {url:session.url,sessionId:session.id,replayed:false};
   }catch(error){
