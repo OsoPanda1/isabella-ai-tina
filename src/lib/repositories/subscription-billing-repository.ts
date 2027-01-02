@@ -89,7 +89,7 @@ export async function claimDueRenewalNotices(): Promise<DueRenewalNotice[]> {
       "AND NOT EXISTS (SELECT 1 FROM isabella_billing_renewal_notices n " +
       "WHERE n.stripe_subscription_id=s.stripe_subscription_id " +
       "AND n.period_end=s.current_period_end AND n.status='sent') " +
-      "ORDER BY s.current_period_end ASC LIMIT 500 FOR UPDATE OF s SKIP LOCKED",
+      "ORDER BY s.current_period_end ASC LIMIT 500",
     );
     const claimed: DueRenewalNotice[] = [];
     for (const row of due.rows) {
