@@ -4,7 +4,8 @@
  * Production/staging MUST use PostgreSQL. SQLite and in-memory stores are
  * intentionally limited to local development/test environments.
  */
-import { Pool } from "pg";
+import type { Pool } from "pg";
+import { getPgPool } from "./postgres";
 import { nodeRequire } from "../node-require";
 import type BetterSqlite3 from "better-sqlite3";
 import type { IsabellaPlanId, MeteredCapability, UsageBucket } from "../subscription.server";
@@ -111,22 +112,27 @@ class InMemorySubscriptionStore implements SubscriptionStore {
 class PostgresSubscriptionStore implements SubscriptionStore {
   readonly mode = "postgres" as const;
   private readonly pool: Pool;
+  private schemaReady: Promise<void> | null = null;
 
   constructor(databaseUrl: string) {
     if (!databaseUrl) throw new Error("DATABASE_URL required for production quota persistence");
-    this.pool = new Pool({
-      connectionString: databaseUrl,
-      max: 10,
-      connectionTimeoutMillis: 10_000,
-      statement_timeout: 10_000,
-      idleTimeoutMillis: 30_000,
-    });
-    this.pool.on("error", (error) =>
-      console.error("[subscription-store] postgres pool error", error),
-    );
+    const sharedPool = getPgPool();
+    if (!sharedPool) throw new Error("PostgreSQL pool unavailable for production quota persistence");
+    this.pool = sharedPool;
   }
 
-  private async ensureSchema(): Promise<void> {
+  private ensureSchema(): Promise<void> {
+    if (this.schemaReady) return this.schemaReady;
+    this.schemaReady = this.initializeSchema().catch((error: unknown) => {
+      // A transient startup/migration failure must be retryable. Successful schema
+      // verification is cached once per process so hot-path calls do not issue DDL.
+      this.schemaReady = null;
+      throw error;
+    });
+    return this.schemaReady;
+  }
+
+  private async initializeSchema(): Promise<void> {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS subscription_usage (
         user_id TEXT NOT NULL,
