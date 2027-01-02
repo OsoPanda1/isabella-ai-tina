@@ -63,7 +63,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit --pretty false",
     "verify:lock": "pnpm install --frozen-lockfile",
-    "verify:routes": "node scripts/genesis-route-audit.mjs --verify"
+    "verify:routes": "node scripts/genesis-route-audit.mjs --verify",
+    "authz:catalog:check": "node scripts/authz/refresh_scope_catalog_digest.mjs --check",
+    "authz:catalog:refresh": "node scripts/authz/refresh_scope_catalog_digest.mjs --write"
   },
   "dependencies": {
     "@google/genai": "^3.0.0",
