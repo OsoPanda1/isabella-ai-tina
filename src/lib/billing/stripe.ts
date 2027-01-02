@@ -19,7 +19,7 @@ export function getStripe(): StripeClient {
       apiKey: string,
       opts?: Record<string, unknown>,
     ) => NonNullable<StripeClient>;
-    stripeClient = new StripeModule(secret, { apiVersion: "2024-06-20" });
+    stripeClient = new StripeModule(secret, { apiVersion: "2024-06-20", timeout: 10000, maxNetworkRetries: 1 });
   } catch {
     stripeClient = null;
   }
@@ -171,9 +171,13 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
   } | undefined;
   const periodStart = primaryItem?.current_period_start ?? legacyPeriod.current_period_start;
   const periodEnd = primaryItem?.current_period_end ?? legacyPeriod.current_period_end;
+  const effectiveStatus = statusOverride ?? subscription.status;
+  if ((effectiveStatus === "active" || effectiveStatus === "trialing") && typeof periodEnd !== "number") {
+    throw new Error("SUBSCRIPTION_BILLING_PERIOD_MISSING");
+  }
   const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? null;
   await upsertStripeSubscription({
-    tenantId, userId, planId, billingInterval, status: statusOverride ?? subscription.status as DurableSubscriptionStatus,
+    tenantId, userId, planId, billingInterval, status: effectiveStatus as DurableSubscriptionStatus,
     currency: price.currency.toLowerCase(), amountMinor: (price.unit_amount ?? 0) * (subscription.items.data[0]?.quantity ?? 1),
     quantity: subscription.items.data[0]?.quantity ?? 1, stripeCustomerId: customerId,
     stripeSubscriptionId: subscription.id, stripePriceId: price.id,
@@ -182,7 +186,7 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
     cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
     canceledAt: typeof legacyPeriod.canceled_at === "number" ? new Date(legacyPeriod.canceled_at * 1000) : null,
     endedAt: typeof legacyPeriod.ended_at === "number" ? new Date(legacyPeriod.ended_at * 1000) : null,
-    pastDueSince: (statusOverride ?? subscription.status) === "past_due" ? new Date() : null,
+    pastDueSince: effectiveStatus === "past_due" ? new Date() : null,
   });
 }
 
@@ -232,7 +236,8 @@ export async function handleStripeWebhook(
     provider: "stripe", providerEventId: event.id, eventType: event.type,
     payloadHash: createHash("sha256").update(Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody)).digest("hex"),
   });
-  if (claim.status === "duplicate" || claim.status === "in_progress") return { received: true };
+  if (claim.status === "duplicate") return { received: true };
+  if (claim.status === "in_progress") return { received: false, error: "webhook_in_progress" };
   if (claim.status === "error") return { received: false, error: "webhook_claim_failed" };
 
   try {
