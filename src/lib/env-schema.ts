@@ -366,7 +366,7 @@ export const ENV_VAR_CATALOG: EnvVarDescriptor[] = [
   {
     name: "BILLING_WORKER_DATABASE_URL",
     visibility: "secret",
-    required: ["staging", "production"],
+    required: [],
     forbidden: [],
     provider: "postgres",
     criticality: "CRITICAL",
