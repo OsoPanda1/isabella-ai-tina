@@ -1,6 +1,6 @@
 {
   "catalogId": "isabella-scopes-v2.0.0",
-  "catalogDigest": "sha3_512:pending-computation",
+  "catalogDigest": "sha3_512:9f4f9a4c926ad35a7d0316ec65e4b5ad385051a216cae070487be3411e24265f32395989090c86e434dda0f1635e578a605f15cfaf8d5e2faf9fc33d1df4fe0e",
   "version": "2.0.0",
   "policyModel": "default-deny",
   "authorization": {
