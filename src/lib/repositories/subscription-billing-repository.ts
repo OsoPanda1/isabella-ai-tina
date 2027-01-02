@@ -101,7 +101,7 @@ export async function hasOpenSubscription(tenantId:string,userId:string):Promise
    "SELECT 1 FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND " +
    "((status IN ('active','trialing') AND current_period_end>NOW()) " +
    "OR (status='incomplete' AND (current_period_end IS NULL OR current_period_end>NOW())) " +
-   "OR (status='past_due' AND past_due_since>NOW()-INTERVAL '3 days')) LIMIT 1",
+   "OR status='past_due') LIMIT 1",
    [tenantId,userId],
   );
   return result.rowCount===1;
