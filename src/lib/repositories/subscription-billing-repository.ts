@@ -64,7 +64,8 @@ export async function setSubscriptionCancellation(input:{tenantId:string;userId:
  await withTenant(input.tenantId,async(client)=>{
   const result=await client.query("UPDATE isabella_subscriptions SET cancel_at_period_end=$1,updated_at=NOW() WHERE tenant_id=$2 AND user_id=$3 AND stripe_subscription_id=$4 AND status IN ('active','trialing','past_due') RETURNING id",[input.cancelAtPeriodEnd,input.tenantId,input.userId,input.stripeSubscriptionId]);
   if(result.rowCount!==1)throw new Error("ACTIVE_SUBSCRIPTION_NOT_FOUND");
-  await client.query("INSERT INTO isabella_subscription_consents(tenant_id,user_id,plan_id,billing_interval,amount_minor,currency,quantity,terms_version,privacy_version,consent_type,idempotency_key,accepted_at) SELECT tenant_id,user_id,plan_id,billing_interval,amount_minor,currency,quantity,'cancellation-v1','billing-privacy-v1','cancel_requested',$5,NOW() FROM isabella_subscriptions WHERE tenant_id=$2 AND user_id=$3 AND stripe_subscription_id=$4 ON CONFLICT(tenant_id,user_id,idempotency_key) DO NOTHING",[input.cancelAtPeriodEnd,input.tenantId,input.userId,input.stripeSubscriptionId,"cancel:"+input.stripeSubscriptionId+":"+(input.cancelAtPeriodEnd?"period_end":"resume")]);
+  const cancellationKey="cancel:"+input.stripeSubscriptionId+":"+(input.cancelAtPeriodEnd?"period_end":"resume");
+  await client.query("INSERT INTO isabella_subscription_consents(tenant_id,user_id,plan_id,billing_interval,amount_minor,currency,quantity,terms_version,privacy_version,consent_type,idempotency_key,accepted_at) SELECT tenant_id,user_id,plan_id,billing_interval,amount_minor,currency,quantity,'cancellation-v1','billing-privacy-v1','cancel_requested',$1,NOW() FROM isabella_subscriptions WHERE tenant_id=$2 AND user_id=$3 AND stripe_subscription_id=$4 ON CONFLICT(tenant_id,user_id,idempotency_key) DO NOTHING",[cancellationKey,input.tenantId,input.userId,input.stripeSubscriptionId]);
  });
 }
 export interface DueRenewalNotice {
