@@ -55,6 +55,7 @@ export const envSchema = z
     VERCEL_URL: optionalString(),
     VERCEL_GIT_COMMIT_SHA: optionalString(),
     DATABASE_URL: optionalString(),
+    BILLING_WORKER_DATABASE_URL: optionalString(),
     DATABASE_DIRECT_URL: optionalString(),
     ISABELLA_STORAGE_PROVIDER: optionalString(),
     TURSO_DATABASE_URL: optionalUrl(),
@@ -360,6 +361,15 @@ export const ENV_VAR_CATALOG: EnvVarDescriptor[] = [
     forbidden: [],
     provider: "postgres",
     criticality: "CRITICAL",
+  },
+  {
+    name: "BILLING_WORKER_DATABASE_URL",
+    visibility: "secret",
+    required: ["staging", "production"],
+    forbidden: [],
+    provider: "postgres",
+    criticality: "CRITICAL",
+    description: "Dedicated login, member only of isabella_billing_worker; never reuse the web app database login.",
   },
   {
     name: "AUTH_JWT_SECRET",
