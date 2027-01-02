@@ -46,7 +46,7 @@ async function sendRenewalEmail(input: {
   });
   if (!response.ok) throw new Error("RESEND_HTTP_" + response.status);
 }
-async function sendSignedNotificationWebhook(input: { notice: DueRenewalNotice; email: string; payload: string; cfg: ReturnType<typeof config> }): Promise<void> {
+async function sendSignedNotificationWebhook(input: { notice: DueRenewalNotice; email: string; payload: string; eventKey: string; cfg: ReturnType<typeof config> }): Promise<void> {
   const { cfg } = input;
   if (!cfg.BILLING_NOTIFICATION_WEBHOOK_URL || !cfg.BILLING_NOTIFICATION_WEBHOOK_SECRET) throw new Error("NOTIFICATION_PROVIDER_NOT_CONFIGURED");
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -56,7 +56,7 @@ async function sendSignedNotificationWebhook(input: { notice: DueRenewalNotice; 
       "content-type": "application/json",
       "x-isabella-billing-timestamp": timestamp,
       "x-isabella-billing-signature": signBody(cfg.BILLING_NOTIFICATION_WEBHOOK_SECRET, timestamp, input.payload),
-      "idempotency-key": "renewal:" + input.notice.stripeSubscriptionId + ":" + input.notice.currentPeriodEnd,
+      "idempotency-key": input.eventKey + ":" + input.notice.stripeSubscriptionId + ":" + input.notice.currentPeriodEnd,
     },
     body: input.payload,
     signal: AbortSignal.timeout(8000),
