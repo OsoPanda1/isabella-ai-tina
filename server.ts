@@ -441,7 +441,7 @@ async function loadGeminiClient(): Promise<GeminiClient | null> {
     const mod = await import("@google/genai");
     const Ctor = (mod as unknown as { GoogleGenAI?: new (opts: { apiKey: string; httpOptions: { headers: Record<string, string>; timeout?: number } }) => GeminiClient }).GoogleGenAI;
     if (typeof Ctor !== "function") return null;
-    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 12_000 } });
+    geminiClient = new Ctor({ apiKey, httpOptions: { headers: { "User-Agent": "aistudio-build" }, timeout: 10_000 } });
     return geminiClient;
   } catch {
     geminiClient = null;
@@ -464,11 +464,12 @@ async function tryGeminiInference(params: {
   ];
   const startedAt = performance.now();
   const budgetMs = 22_000;
+  const perModelTimeoutMs = 10_000;
   let retryUsed = false;
   let lastError: unknown = null;
 
   for (const model of modelsToTry) {
-    if (performance.now() - startedAt >= budgetMs) break;
+    if (performance.now() - startedAt + perModelTimeoutMs > budgetMs) break;
     try {
       const response = await ai.models.generateContent({
         model,
@@ -489,7 +490,11 @@ async function tryGeminiInference(params: {
 
       // Retry at most once across the whole cascade. That bounds worst-case
       // waiting while preserving recovery from a transient rate limit.
-      if (transient && !retryUsed && performance.now() - startedAt + 250 < budgetMs) {
+      if (
+        transient &&
+        !retryUsed &&
+        performance.now() - startedAt + 250 + perModelTimeoutMs <= budgetMs
+      ) {
         retryUsed = true;
         await new Promise((resolve) => setTimeout(resolve, 250));
         if (performance.now() - startedAt < budgetMs) {
