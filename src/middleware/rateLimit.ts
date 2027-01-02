@@ -8,6 +8,7 @@ import {
 import { currentPrincipal } from "../lib/auth.server";
 import { nodeRequire } from "../lib/node-require";
 import type { UsageDecision } from "../lib/subscription.server";
+import { getEffectiveSubscriptionPlan } from "../lib/repositories/subscription-billing-repository";
 
 declare global {
   namespace Express {
@@ -208,10 +209,10 @@ export function quotaGate(capability: MeteredCapability, amountFactory?: (req: R
   return async (req: Request, res: Response, next: NextFunction) => {
     const principal = currentPrincipal(req);
     const userId = stableUserId(`${principal.tenantId}:${principal.sub}`);
-    const plan = principal.plan;
     const amount = amountFactory ? amountFactory(req) : 1;
     try {
-      const decision = await consumeUsage(userId, capability, amount, plan);
+      const entitlement = await getEffectiveSubscriptionPlan(principal.tenantId, userId);
+      const decision = await consumeUsage(userId, capability, amount, entitlement.planId);
       res.setHeader("X-Isabella-Plan", decision.plan.id);
       res.setHeader("X-Isabella-Usage-Reset", decision.resetAt);
       res.setHeader("X-Isabella-Remaining-Messages", String(decision.remaining.messages));
