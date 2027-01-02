@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS isabella_billing_renewal_notices (
 );
 CREATE INDEX IF NOT EXISTS isabella_billing_renewal_notices_due_idx ON isabella_billing_renewal_notices(status,updated_at);
 CREATE TABLE IF NOT EXISTS subscription_plans(user_id text PRIMARY KEY,plan_id text NOT NULL DEFAULT 'free',updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS isabella_checkout_leases (
+ tenant_id text NOT NULL,user_id text NOT NULL,idempotency_key text NOT NULL,
+ expires_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS isabella_checkout_leases_expiry_idx ON isabella_checkout_leases(expires_at);
 
 ALTER TABLE isabella_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isabella_subscriptions FORCE ROW LEVEL SECURITY;
@@ -43,6 +49,8 @@ ALTER TABLE isabella_subscription_consents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isabella_subscription_consents FORCE ROW LEVEL SECURITY;
 ALTER TABLE isabella_billing_renewal_notices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isabella_billing_renewal_notices FORCE ROW LEVEL SECURITY;
+ALTER TABLE isabella_checkout_leases ENABLE ROW LEVEL SECURITY;
+ALTER TABLE isabella_checkout_leases FORCE ROW LEVEL SECURITY;
 
 -- The cross-tenant renewal worker has a distinct, restricted NOLOGIN role.
 -- Provision its separate login via the platform secret manager; never grant this
@@ -52,7 +60,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isabella_billing_worker') THEN
     CREATE ROLE isabella_billing_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
   END IF;
-END $;
+END $worker_role$;
 GRANT USAGE ON SCHEMA public TO isabella_billing_worker;
 GRANT SELECT ON isabella_subscriptions TO isabella_billing_worker;
 GRANT SELECT, INSERT, UPDATE ON isabella_billing_renewal_notices TO isabella_billing_worker;
@@ -69,5 +77,9 @@ DROP POLICY IF EXISTS isabella_billing_renewal_notices_tenant_policy ON isabella
 CREATE POLICY isabella_billing_renewal_notices_tenant_policy ON isabella_billing_renewal_notices
  USING (tenant_id = current_setting('app.tenant_id', true) OR current_user = 'isabella_billing_worker')
  WITH CHECK (tenant_id = current_setting('app.tenant_id', true) OR current_user = 'isabella_billing_worker');
+DROP POLICY IF EXISTS isabella_checkout_leases_tenant_policy ON isabella_checkout_leases;
+CREATE POLICY isabella_checkout_leases_tenant_policy ON isabella_checkout_leases
+ USING (tenant_id = current_setting('app.tenant_id', true))
+ WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 COMMIT;
