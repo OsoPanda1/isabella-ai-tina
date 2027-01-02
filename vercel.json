@@ -13,7 +13,10 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "outputDirectory": ".vercel/output",
   "crons": [
-    { "path": "/api/v1/billing/renewal-notices", "schedule": "0 14 * * *" }
+    {
+      "path": "/api/v1/billing/renewal-notices",
+      "schedule": "0 14 * * *"
+    }
   ],
   "headers": [
     {
@@ -53,13 +56,5 @@
         }
       ]
     }
-  ],
-  "git": {
-    "deploymentEnabled": {
-      "main": true,
-      "feat/*": false,
-      "repair/*": false,
-      "chore/*": false
-    }
-  }
+  ]
 }
