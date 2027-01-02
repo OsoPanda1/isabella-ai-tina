@@ -2,7 +2,7 @@ import type Stripe from "stripe";
 import type { IsabellaPlanId } from "../subscription.server";
 import { config } from "../config";
 import { SUBSCRIPTION_CATALOG, getIntervalPrice, normalizePlanId, isBillingInterval, type CanonicalPlanId, type BillingInterval, type DurableSubscriptionStatus } from "./subscription-catalog";
-import { upsertStripeSubscription } from "../repositories/subscription-billing-repository";
+import { upsertStripeSubscription, releaseUserCheckoutLease } from "../repositories/subscription-billing-repository";
 import { nodeRequire } from "../node-require";
 import { claimWebhookEvent, markWebhookFailed, markWebhookProcessed } from "../economic-events";
 import { createHash } from "node:crypto";
@@ -72,6 +72,7 @@ export async function createStripeSubscriptionCheckout(input: {
   interval: BillingInterval;
   quantity: number;
   idempotencyKey: string;
+  checkoutLeaseKey: string;
   termsVersion: string;
   privacyVersion: string;
 }): Promise<{ id: string; url: string } | null> {
@@ -97,6 +98,7 @@ export async function createStripeSubscriptionCheckout(input: {
     billingInterval: input.interval,
     termsVersion: input.termsVersion,
     privacyVersion: input.privacyVersion,
+    checkoutLeaseKey: input.checkoutLeaseKey,
     billingPolicyVersion: "ISABELLA-BILLING-POLICY-1.0.0",
   };
   try {
@@ -110,6 +112,7 @@ export async function createStripeSubscriptionCheckout(input: {
       automatic_tax: { enabled: cfg.STRIPE_AUTOMATIC_TAX_ENABLED === true },
       tax_id_collection: { enabled: true },
       payment_method_collection: "always",
+      expires_at: Math.floor(Date.now() / 1000) + 1800,
       success_url: base.origin + "/billing?session_id={CHECKOUT_SESSION_ID}&checkout=success",
       cancel_url: base.origin + "/billing?checkout=cancelled",
     }, { idempotencyKey: input.idempotencyKey });
@@ -190,6 +193,14 @@ async function persistVerifiedStripeSubscription(subscription: Stripe.Subscripti
   });
 }
 
+async function releaseLeaseFromCheckoutMetadata(metadata: Record<string, string> | null | undefined): Promise<void> {
+  const tenantId = metadata?.tenantId;
+  const userId = metadata?.userId;
+  const checkoutLeaseKey = metadata?.checkoutLeaseKey;
+  if (!tenantId || !userId || !checkoutLeaseKey) return;
+  await releaseUserCheckoutLease({ tenantId, userId, idempotencyKey: checkoutLeaseKey });
+}
+
 function stripeSubscriptionIdFromInvoice(value: unknown): string | null {
   const invoice = value as {
     subscription?: string | { id?: string } | null;
@@ -241,7 +252,10 @@ export async function handleStripeWebhook(
   if (claim.status === "error") return { received: false, error: "webhook_claim_failed" };
 
   try {
-    if (event.type === "checkout.session.completed") {
+    if (event.type === "checkout.session.expired") {
+      const session = event.data.object as Stripe.Checkout.Session;
+      await releaseLeaseFromCheckoutMetadata(session.metadata);
+    } else if (event.type === "checkout.session.completed") {
       const session = event.data.object as Stripe.Checkout.Session;
       if (session.mode !== "subscription" || typeof session.subscription !== "string") {
         throw new Error("CHECKOUT_SESSION_NOT_SUBSCRIPTION");
@@ -251,6 +265,7 @@ export async function handleStripeWebhook(
         throw new Error("CHECKOUT_USER_BINDING_MISMATCH");
       }
       await persistVerifiedStripeSubscription(subscription);
+      await releaseLeaseFromCheckoutMetadata(subscription.metadata);
     } else if (
       event.type === "customer.subscription.created" ||
       event.type === "customer.subscription.updated" ||
