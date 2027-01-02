@@ -112,7 +112,7 @@ export const Route = createFileRoute("/api/billing")({
 
         // Subscription catalog is served from TanStack Start (the deployed Vercel router).
         if (action === "subscription-plans") {
-          return withSovereignAuth("system", "read", async (context) => {
+          return withSovereignAuth("billing", "read", async (context) => {
             try {
               const userId = stableUserId(`${context.tenantId}:${context.userId}`);
               const entitlement = await getEffectiveSubscriptionPlan(context.tenantId, userId);
