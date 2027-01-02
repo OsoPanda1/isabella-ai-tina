@@ -61,6 +61,34 @@ export async function getEffectiveSubscriptionPlan(tenantId:string,userId:string
 export async function getSubscriptionForUser(tenantId:string,userId:string):Promise<SubscriptionRecord|null>{
  return withTenant(tenantId,async(client)=>{const result=await client.query("SELECT * FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT 1",[tenantId,userId]);return result.rows[0]?mapSubscription(result.rows[0]):null});
 }
+export async function claimUserCheckoutLease(input:{
+ tenantId:string;userId:string;idempotencyKey:string;leaseSeconds?:number;
+}):Promise<boolean>{
+ return withTenant(input.tenantId,async(client)=>{
+  const leaseSeconds=Math.max(60,Math.min(input.leaseSeconds??1800,3600));
+  const result=await client.query(
+   "INSERT INTO isabella_checkout_leases(tenant_id,user_id,idempotency_key,expires_at,created_at,updated_at) " +
+   "VALUES($1,$2,$3,NOW()+($4::text||' seconds')::interval,NOW(),NOW()) " +
+   "ON CONFLICT(tenant_id,user_id) DO UPDATE SET idempotency_key=EXCLUDED.idempotency_key," +
+   "expires_at=EXCLUDED.expires_at,updated_at=NOW() " +
+   "WHERE isabella_checkout_leases.expires_at<=NOW() OR isabella_checkout_leases.idempotency_key=EXCLUDED.idempotency_key " +
+   "RETURNING idempotency_key",
+   [input.tenantId,input.userId,input.idempotencyKey,String(leaseSeconds)],
+  );
+  return result.rowCount===1;
+ });
+}
+export async function releaseUserCheckoutLease(input:{
+ tenantId:string;userId:string;idempotencyKey:string;
+}):Promise<void>{
+ await withTenant(input.tenantId,async(client)=>{
+  await client.query(
+   "DELETE FROM isabella_checkout_leases WHERE tenant_id=$1 AND user_id=$2 AND idempotency_key=$3",
+   [input.tenantId,input.userId,input.idempotencyKey],
+  );
+ });
+}
+
 export async function hasOpenSubscription(tenantId:string,userId:string):Promise<boolean>{
  return withTenant(tenantId,async(client)=>{
   // Expire abandoned checkout attempts to release the partial unique index.
