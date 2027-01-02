@@ -4,7 +4,7 @@ const priceSpecs = [
   ["plus","monthly",2300,"month",1],["plus","quarterly",6900,"month",3],["plus","annual",23000,"year",1],
   ["devs","monthly",2875,"month",1],["devs","quarterly",8625,"month",3],["devs","annual",27600,"year",1],
   ["vip","monthly",11500,"month",1],["vip","quarterly",34500,"month",3],["vip","annual",138000,"year",1],
-  ["enterprise","monthly",14375,"month",1],["enterprise","quarterly",43125,"month",3],["enterprise","annual",138000,"year",1],
+
 ];
 const labels={plus:"Isabella Plus",devs:"Isabella Devs",vip:"Isabella VIP",enterprise:"Isabella Enterprise"};
 const envName=(plan,interval)=>"STRIPE_PRICE_"+plan.toUpperCase()+"_"+interval.toUpperCase();
