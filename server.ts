@@ -784,7 +784,7 @@ app.post("/api/v1/billing/checkout", rateLimit, authenticate, requireScope("bill
       userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
     });
     res.setHeader("Cache-Control", "no-store");
-    return res.status(200).json({ ok: true, ...result });
+    return res.status(200).json({ ok: true, checkoutUrl: result.url, sessionId: result.sessionId, replayed: result.replayed });
   } catch (error) {
     if (error instanceof SubscriptionServiceError) {
       return res.status(error.status).json({
