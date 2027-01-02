@@ -179,7 +179,7 @@ export const Route = createFileRoute("/api/billing")({
         }
 
         if (action === "renewal-notices") {
-          const expected = config().BILLING_CRON_TOKEN;
+          const expected = config().CRON_SECRET || config().BILLING_CRON_TOKEN;
           const supplied = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
           const expectedBytes = Buffer.from(expected ?? "", "utf8");
           const suppliedBytes = Buffer.from(supplied, "utf8");
