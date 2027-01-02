@@ -8,7 +8,7 @@ import {
   setStoredSovereignUserId,
 } from "@/lib/auth-client";
 import { CreditLedger, type LedgerItem } from "./CreditLedger";
-import { PlanSelector } from "./PlanSelector";
+import { SubscriptionPlans } from "../Billing/SubscriptionPlans";
 import { UsageDashboard } from "./UsageDashboard";
 
 interface Tenant {
@@ -160,15 +160,6 @@ export function MonetizationDashboardSecure({ initialTab }: { initialTab?: strin
 
   const tabs = ["overview", "ledger", "usage", "plans"] as const;
   const balance = account ? account.earnedBalanceCents / 100 : null;
-  const currentPlanId =
-    tenant?.tier === "Sovereign"
-      ? "enterprise"
-      : tenant?.tier === "Enterprise"
-        ? "pro"
-        : tenant?.tier === "Free"
-          ? "free"
-          : null;
-
   if (!token) {
     return (
       <div className="mx-auto max-w-5xl rounded-3xl border border-border/20 bg-background p-8 text-foreground">
@@ -310,31 +301,7 @@ export function MonetizationDashboardSecure({ initialTab }: { initialTab?: strin
           isRefreshing={loading}
         />
       )}
-      {tab === "plans" && (
-        <PlanSelector
-          currentPlanId={currentPlanId}
-          onSelectPlan={async (planId, billingCycle) => {
-            if (planId === "enterprise") {
-              toast.info("Enterprise requiere contratación institucional.");
-              return;
-            }
-            try {
-              const idempotencyKey = crypto.randomUUID();
-              const data = await api("checkout", {
-                method: "POST",
-                headers: { "idempotency-key": idempotencyKey },
-                body: JSON.stringify({ planId, billingCycle, idempotencyKey }),
-              });
-              if (!data.checkoutUrl) throw new Error(data.error || "Checkout no disponible.");
-              window.location.assign(data.checkoutUrl);
-            } catch (cause) {
-              toast.error(
-                cause instanceof Error ? cause.message : "No fue posible iniciar el checkout.",
-              );
-            }
-          }}
-        />
-      )}
+      {tab === "plans" && <SubscriptionPlans locale="es-MX" currency="USD" />}}
     </div>
   );
 }
