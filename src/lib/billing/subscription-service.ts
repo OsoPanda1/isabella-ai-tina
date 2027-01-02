@@ -60,6 +60,9 @@ export async function createSubscriptionCheckout(input:CheckoutInput):Promise<{u
   if(!price)throw new SubscriptionServiceError("PLAN_INTERVAL_UNAVAILABLE",400);
   const readiness=subscriptionCheckoutReadiness(planId,input.interval);
   if(!readiness.ready)throw new SubscriptionServiceError(readiness.code??"BILLING_NOT_READY",503);
+  if(productionLike() && !(await verifyBillingWorkerAuthority())) {
+    throw new SubscriptionServiceError("BILLING_WORKER_DATABASE_UNAVAILABLE",503);
+  }
   const stripe=getStripe();
   if(!stripe)throw new SubscriptionServiceError("STRIPE_UNAVAILABLE",503);
   if(!(await verifyCanonicalStripePrice(planId,input.interval)))throw new SubscriptionServiceError("STRIPE_PRICE_MISMATCH_OR_UNAVAILABLE",503);
