@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { getPgPool } from "../persistence/postgres";
+import { getPgPool, getBillingWorkerPool } from "../persistence/postgres";
 import { normalizePlanId, type BillingInterval, type CanonicalPlanId, type DurableSubscriptionStatus } from "../billing/subscription-catalog";
 
 export interface SubscriptionRecord {
@@ -73,17 +73,60 @@ export interface DueRenewalNotice {
  noticeId:string;tenantId:string;userId:string;planId:CanonicalPlanId;billingInterval:BillingInterval;amountMinor:number;currency:string;
  quantity:number;stripeCustomerId:string;stripeSubscriptionId:string;currentPeriodEnd:string;
 }
-export async function claimDueRenewalNotices():Promise<DueRenewalNotice[]>{
- return withTenant("__billing_system__",async(client)=>{
-  const due=await client.query("SELECT s.* FROM isabella_subscriptions s WHERE s.status IN ('active','trialing') AND s.cancel_at_period_end=false AND s.stripe_customer_id IS NOT NULL AND s.current_period_end>=NOW()+INTERVAL '5 days' AND s.current_period_end<NOW()+INTERVAL '9 days' AND NOT EXISTS(SELECT 1 FROM isabella_billing_renewal_notices n WHERE n.stripe_subscription_id=s.stripe_subscription_id AND n.period_end=s.current_period_end AND n.status='sent') ORDER BY s.current_period_end ASC LIMIT 500");
-  const claimed:DueRenewalNotice[]=[];
-  for(const row of due.rows){
-   const notice=await client.query("INSERT INTO isabella_billing_renewal_notices(tenant_id,user_id,stripe_subscription_id,period_end,status,attempts,created_at,updated_at) VALUES($1,$2,$3,$4,'pending',0,NOW(),NOW()) ON CONFLICT(stripe_subscription_id,period_end) DO UPDATE SET status='pending',attempts=isabella_billing_renewal_notices.attempts+1,updated_at=NOW() WHERE isabella_billing_renewal_notices.status='failed' OR (isabella_billing_renewal_notices.status='pending' AND isabella_billing_renewal_notices.updated_at<NOW()-INTERVAL '10 minutes') RETURNING id",[row.tenant_id,row.user_id,row.stripe_subscription_id,row.current_period_end]);
-   if(!notice.rows[0])continue;
-   claimed.push({noticeId:String(notice.rows[0].id),tenantId:String(row.tenant_id),userId:String(row.user_id),planId:normalizePlanId(row.plan_id),billingInterval:row.billing_interval as BillingInterval,amountMinor:Number(row.amount_minor),currency:String(row.currency),quantity:Number(row.quantity),stripeCustomerId:String(row.stripe_customer_id),stripeSubscriptionId:String(row.stripe_subscription_id),currentPeriodEnd:new Date(String(row.current_period_end)).toISOString()});
+export async function claimDueRenewalNotices(): Promise<DueRenewalNotice[]> {
+  const pool = getBillingWorkerPool();
+  if (!pool) throw new Error("BILLING_WORKER_DATABASE_URL_NOT_CONFIGURED");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL ROLE isabella_billing_worker");
+    const due = await client.query(
+      "SELECT s.* FROM isabella_subscriptions s " +
+      "WHERE s.status IN ('active','trialing') AND s.cancel_at_period_end=false " +
+      "AND s.stripe_customer_id IS NOT NULL " +
+      "AND s.current_period_end >= NOW()+INTERVAL '5 days' " +
+      "AND s.current_period_end < NOW()+INTERVAL '9 days' " +
+      "AND NOT EXISTS (SELECT 1 FROM isabella_billing_renewal_notices n " +
+      "WHERE n.stripe_subscription_id=s.stripe_subscription_id " +
+      "AND n.period_end=s.current_period_end AND n.status='sent') " +
+      "ORDER BY s.current_period_end ASC LIMIT 500 FOR UPDATE OF s SKIP LOCKED",
+    );
+    const claimed: DueRenewalNotice[] = [];
+    for (const row of due.rows) {
+      const notice = await client.query(
+        "INSERT INTO isabella_billing_renewal_notices " +
+        "(tenant_id,user_id,stripe_subscription_id,period_end,status,attempts,created_at,updated_at) " +
+        "VALUES ($1,$2,$3,$4,'pending',0,NOW(),NOW()) " +
+        "ON CONFLICT (stripe_subscription_id,period_end) DO UPDATE " +
+        "SET status='pending',attempts=isabella_billing_renewal_notices.attempts+1,updated_at=NOW() " +
+        "WHERE isabella_billing_renewal_notices.status='failed' " +
+        "OR (isabella_billing_renewal_notices.status='pending' AND isabella_billing_renewal_notices.updated_at<NOW()-INTERVAL '10 minutes') " +
+        "RETURNING id",
+        [row.tenant_id,row.user_id,row.stripe_subscription_id,row.current_period_end],
+      );
+      if (!notice.rows[0]) continue;
+      claimed.push({
+        noticeId: String(notice.rows[0].id),
+        tenantId: String(row.tenant_id),
+        userId: String(row.user_id),
+        planId: normalizePlanId(row.plan_id),
+        billingInterval: row.billing_interval as BillingInterval,
+        amountMinor: Number(row.amount_minor),
+        currency: String(row.currency),
+        quantity: Number(row.quantity),
+        stripeCustomerId: String(row.stripe_customer_id),
+        stripeSubscriptionId: String(row.stripe_subscription_id),
+        currentPeriodEnd: new Date(String(row.current_period_end)).toISOString(),
+      });
+    }
+    await client.query("COMMIT");
+    return claimed;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
   }
-  return claimed;
- });
 }
 export async function markRenewalNotice(input:{noticeId:string;tenantId:string;status:"sent"|"failed";error?:string}):Promise<void>{
  await withTenant(input.tenantId,async(client)=>{await client.query("UPDATE isabella_billing_renewal_notices SET status=$1,sent_at=CASE WHEN $1='sent' THEN NOW() ELSE sent_at END,last_error=$2,updated_at=NOW() WHERE id=$3 AND tenant_id=$4",[input.status,input.error?.slice(0,500)??null,input.noticeId,input.tenantId])});
