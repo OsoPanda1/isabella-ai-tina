@@ -107,8 +107,12 @@ export async function cancelMySubscription(input:{tenantId:string;userId:string}
   try{
     const updated=await stripe.subscriptions.update(existing.stripeSubscriptionId,{cancel_at_period_end:true});
     await setSubscriptionCancellation({tenantId:input.tenantId,userId:input.userId,stripeSubscriptionId:existing.stripeSubscriptionId,cancelAtPeriodEnd:true});
-    const period=typeof (updated as unknown as {current_period_end?:number}).current_period_end==="number"?(updated as unknown as {current_period_end:number}).current_period_end:undefined;
-    return {cancelAt:period?new Date(period*1000).toISOString():existing.currentPeriodEnd,alreadyCanceled:false};
+    const updatedShape=updated as unknown as {
+      current_period_end?:number;
+      items?:{data?:Array<{current_period_end?:number}>};
+    };
+    const period=updatedShape.items?.data?.[0]?.current_period_end ?? updatedShape.current_period_end;
+    return {cancelAt:typeof period==="number"?new Date(period*1000).toISOString():existing.currentPeriodEnd,alreadyCanceled:false};
   }catch(error){
     if(error instanceof SubscriptionServiceError)throw error;
     throw new SubscriptionServiceError("SUBSCRIPTION_CANCELLATION_FAILED",503);
