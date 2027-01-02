@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { config } from "../config";
-import { claimDueRenewalNotices, markRenewalNotice, type DueRenewalNotice } from "../repositories/subscription-billing-repository";
+import { claimDueRenewalNotices, claimOverdueRenewalCancellations, markRenewalNotice, type DueRenewalNotice } from "../repositories/subscription-billing-repository";
 import { getStripe } from "./stripe";
 import { getSubscriptionPlan } from "./subscription-catalog";
 
@@ -69,24 +69,108 @@ export interface RenewalDispatchResult {
   sent: number;
   failed: number;
   blocked?: string;
+  cancelled?: number;
 }
 export async function dispatchDueRenewalNotices(): Promise<RenewalDispatchResult> {
   const cfg = config();
   const hasResend = Boolean(cfg.RESEND_API_KEY && cfg.BILLING_FROM_EMAIL);
   const hasWebhook = Boolean(cfg.BILLING_NOTIFICATION_WEBHOOK_URL && cfg.BILLING_NOTIFICATION_WEBHOOK_SECRET);
-  if (!(cfg.CRON_SECRET || cfg.BILLING_CRON_TOKEN) || !cfg.BILLING_WORKER_DATABASE_URL || (!hasResend && !hasWebhook)) {
-    return { attempted: 0, sent: 0, failed: 0, blocked: "RENEWAL_NOTIFICATION_SERVICE_NOT_CONFIGURED" };
+  if (!(cfg.CRON_SECRET || cfg.BILLING_CRON_TOKEN) || !cfg.BILLING_WORKER_DATABASE_URL) {
+    return { attempted: 0, sent: 0, failed: 0, cancelled: 0, blocked: "RENEWAL_WORKER_NOT_CONFIGURED" };
   }
   const stripe = getStripe();
   if (!stripe) return { attempted: 0, sent: 0, failed: 0, blocked: "STRIPE_UNAVAILABLE" };
-  let notices: DueRenewalNotice[];
+  // Before sending ordinary notices, cancel renewals that are inside the five-day legal
+  // deadline without a confirmed successful notice. This path also runs when mail is down.
+  let overdue: DueRenewalNotice[];
   try {
-    notices = await claimDueRenewalNotices();
+    overdue = await claimOverdueRenewalCancellations();
   } catch {
-    return { attempted: 0, sent: 0, failed: 0, blocked: "RENEWAL_QUEUE_UNAVAILABLE" };
+    return { attempted: 0, sent: 0, failed: 0, cancelled: 0, blocked: "RENEWAL_CANCELLATION_QUEUE_UNAVAILABLE" };
   }
+  let cancelled = 0;
   let sent = 0;
   let failed = 0;
+  for (const notice of overdue) {
+    try {
+      await stripe.subscriptions.update(notice.stripeSubscriptionId, { cancel_at_period_end: true });
+      await markRenewalNotice({
+        noticeId: notice.noticeId,
+        tenantId: notice.tenantId,
+        status: "cancelled",
+        error: "AUTO_RENEWAL_DISABLED_BECAUSE_FIVE_DAY_NOTICE_COULD_NOT_BE_CONFIRMED",
+      });
+      cancelled++;
+    } catch (error) {
+      await markRenewalNotice({
+        noticeId: notice.noticeId,
+        tenantId: notice.tenantId,
+        status: "failed",
+        error: error instanceof Error ? error.message : "RENEWAL_CANCELLATION_FAILED",
+      }).catch(() => undefined);
+      failed++;
+      continue;
+    }
+
+    // Cancellation is already confirmed by Stripe. Email failure cannot reopen it.
+    if (hasResend || hasWebhook) {
+      try {
+        const customer = await stripe.customers.retrieve(notice.stripeCustomerId);
+        const customerData = customer as { deleted?: boolean; email?: string | null };
+        if (customerData.deleted || !customerData.email) throw new Error("STRIPE_CUSTOMER_EMAIL_UNAVAILABLE");
+        const plan = getSubscriptionPlan(notice.planId);
+        const manageUrl = billingManageUrl();
+        if (!manageUrl) throw new Error("BILLING_MANAGE_URL_NOT_CONFIGURED");
+        const renewalDate = new Intl.DateTimeFormat("es-MX", {
+          dateStyle: "long", timeStyle: "short", timeZone: "America/Mexico_City",
+        }).format(new Date(notice.currentPeriodEnd));
+        const subject = "Renovación automática desactivada — Isabella Genesis";
+        const text = [
+          "Desactivamos la renovación automática de " + plan.name + " porque no pudimos confirmar la entrega del aviso de renovación con al menos cinco días naturales de anticipación.",
+          "No se programará el siguiente cargo. El acceso del período pagado permanece hasta " + renewalDate + ".",
+          "Puedes revisar tu cuenta en: " + manageUrl,
+        ].join("\n\n");
+        const html = '<p>Desactivamos la renovación automática de <strong>' + escapeHtml(plan.name) + '</strong> porque no pudimos confirmar la entrega del aviso con la anticipación requerida.</p>' +
+          '<p><strong>No se programará el siguiente cargo.</strong> El acceso del período pagado permanece hasta ' + escapeHtml(renewalDate) + '.</p>' +
+          '<p>Puedes revisar tu cuenta desde <a href="' + escapeHtml(manageUrl) + '">Isabella Genesis</a>.</p>';
+        const payload = JSON.stringify({
+          event: "isabella.subscription.renewal_cancelled_notice_not_confirmed",
+          noticeId: notice.noticeId, tenantId: notice.tenantId, userId: notice.userId,
+          email: customerData.email, planId: notice.planId, planName: plan.name,
+          billingInterval: notice.billingInterval, currency: notice.currency,
+          amountMinor: notice.amountMinor, quantity: notice.quantity,
+          renewalAt: notice.currentPeriodEnd, cancellationPath: "/billing",
+          policyVersion: "ISABELLA-BILLING-POLICY-1.0.0",
+        });
+        if (hasResend) {
+          const idempotencyKey = "renewal-cancel-" + createHash("sha256")
+            .update(notice.stripeSubscriptionId + ":" + notice.currentPeriodEnd).digest("hex");
+          await sendRenewalEmail({
+            apiKey: cfg.RESEND_API_KEY!, from: cfg.BILLING_FROM_EMAIL!,
+            replyTo: cfg.BILLING_REPLY_TO_EMAIL || undefined, to: customerData.email,
+            subject, text, html, idempotencyKey,
+          });
+        } else {
+          await sendSignedNotificationWebhook({
+            notice, email: customerData.email, payload,
+            eventKey: "renewal_cancelled", cfg,
+          });
+        }
+        sent++;
+      } catch {
+        failed++;
+      }
+    }
+  }
+
+  let notices: DueRenewalNotice[] = [];
+  if (hasResend || hasWebhook) {
+    try {
+      notices = await claimDueRenewalNotices();
+    } catch {
+      return { attempted: overdue.length, sent, failed, cancelled, blocked: "RENEWAL_QUEUE_UNAVAILABLE" };
+    }
+  }
   for (const notice of notices) {
     try {
       const customer = await stripe.customers.retrieve(notice.stripeCustomerId);
@@ -141,7 +225,7 @@ export async function dispatchDueRenewalNotices(): Promise<RenewalDispatchResult
           idempotencyKey,
         });
       } else {
-        await sendSignedNotificationWebhook({ notice, email: customerData.email, payload, cfg });
+        await sendSignedNotificationWebhook({ notice, email: customerData.email, payload, eventKey: "renewal_notice", cfg });
       }
       await markRenewalNotice({ noticeId: notice.noticeId, tenantId: notice.tenantId, status: "sent" });
       sent++;
@@ -155,5 +239,11 @@ export async function dispatchDueRenewalNotices(): Promise<RenewalDispatchResult
       failed++;
     }
   }
-  return { attempted: notices.length, sent, failed };
+  return {
+    attempted: overdue.length + notices.length,
+    sent,
+    failed,
+    cancelled,
+    ...(!(hasResend || hasWebhook) ? { blocked: "RENEWAL_NOTIFICATION_SERVICE_NOT_CONFIGURED" } : {}),
+  };
 }
