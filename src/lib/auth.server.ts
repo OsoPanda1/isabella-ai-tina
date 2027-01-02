@@ -185,6 +185,7 @@ export function authenticate(req: Request, res: Response, next: NextFunction) {
         "territory:read",
         "billing:read",
         "billing:checkout",
+        "billing:cancel",
         "audit:read",
         "admin:keys",
         "keys:manage",
