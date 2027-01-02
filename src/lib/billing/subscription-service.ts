@@ -24,7 +24,7 @@ export interface CheckoutInput {
   acceptAutoRenewal:boolean;termsVersion:string;privacyVersion:string;quantity?:number;ip?:string|null;userAgent?:string|null;
 }
 const hashNullable=(value:string|null|undefined)=>value?createHash("sha256").update(value).digest("hex"):null;
-const isValidEmail=(value:unknown):value is string=>typeof value==="string"&&/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value);
+const isValidEmail=(value:unknown):value is string=>typeof value==="string"&&new RegExp("^[^\\\\s@]+@[^\\\\s@]+\\\\.[^\\\\s@]+$").test(value);
 function productionLike():boolean {
   const cfg=config();
   return cfg.NODE_ENV==="production"||cfg.ISABELLA_RUNTIME_MODE==="production"||cfg.ISABELLA_RUNTIME_MODE==="staging";
