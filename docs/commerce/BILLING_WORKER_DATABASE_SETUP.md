@@ -9,6 +9,7 @@ Ejecutar, en orden, desde el pipeline de migraciones autorizado:
 
 1. supabase/migrations/20270102010000_subscription_billing_v1.sql
 2. supabase/migrations/20270102020000_billing_open_subscription_index.sql
+3. supabase/migrations/20270102030000_subscription_checkout_leases.sql
 
 La identidad de migración debe poder crear roles y conceder permisos. No utilizar la URL de migración para el runtime web ni para el worker.
 
