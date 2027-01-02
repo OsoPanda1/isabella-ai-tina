@@ -55,7 +55,7 @@ ALTER TABLE isabella_checkout_leases FORCE ROW LEVEL SECURITY;
 -- The cross-tenant renewal worker has a distinct, restricted NOLOGIN role.
 -- Provision its separate login via the platform secret manager; never grant this
 -- role to the normal web application database principal.
-DO $
+DO $worker_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isabella_billing_worker') THEN
     CREATE ROLE isabella_billing_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
