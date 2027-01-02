@@ -32,10 +32,29 @@ export async function getEffectiveSubscriptionPlan(tenantId:string,userId:string
   planId:CanonicalPlanId;source:"active_subscription"|"free_default"|"legacy_unverified";subscription:SubscriptionRecord|null;
 }>{
  return withTenant(tenantId,async(client)=>{
-  const result=await client.query("SELECT * FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND ((status IN ('active','trialing') AND current_period_end>NOW()) OR (status='past_due' AND past_due_since>NOW()-INTERVAL '3 days')) ORDER BY updated_at DESC LIMIT 1",[tenantId,userId]);
-  if(result.rows[0]){const subscription=mapSubscription(result.rows[0]);return {planId:subscription.planId,source:"active_subscription" as const,subscription}}
-  const legacy=await client.query("SELECT plan_id FROM subscription_plans WHERE user_id=$1 LIMIT 1",[userId]);
-  if(legacy.rows[0]&&normalizePlanId(legacy.rows[0].plan_id)!=="free")return {planId:"free" as const,source:"legacy_unverified" as const,subscription:null};
+  // One round trip resolves the active subscription and the legacy diagnostic.
+  // The legacy table never grants paid entitlement; it only explains why Free is active.
+  const result=await client.query(
+   `SELECT active_subscription.*, legacy_plan.plan_id AS legacy_plan_id
+      FROM (SELECT $1::text AS tenant_id,$2::text AS user_id) identity
+      LEFT JOIN LATERAL (
+        SELECT s.* FROM isabella_subscriptions s
+         WHERE s.tenant_id=identity.tenant_id AND s.user_id=identity.user_id
+           AND ((s.status IN ('active','trialing') AND s.current_period_end>NOW())
+             OR (s.status='past_due' AND s.past_due_since>NOW()-INTERVAL '3 days'))
+         ORDER BY s.updated_at DESC LIMIT 1
+      ) active_subscription ON TRUE
+      LEFT JOIN subscription_plans legacy_plan ON legacy_plan.user_id=identity.user_id`,
+   [tenantId,userId],
+  );
+  const row=result.rows[0] as (Record<string,unknown>&{legacy_plan_id?:unknown})|undefined;
+  if(row?.id){
+   const subscription=mapSubscription(row);
+   return {planId:subscription.planId,source:"active_subscription" as const,subscription};
+  }
+  if(row?.legacy_plan_id&&normalizePlanId(row.legacy_plan_id)!=="free"){
+   return {planId:"free" as const,source:"legacy_unverified" as const,subscription:null};
+  }
   return {planId:"free" as const,source:"free_default" as const,subscription:null};
  });
 }
