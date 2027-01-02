@@ -24,7 +24,12 @@ export interface CheckoutInput {
   acceptAutoRenewal:boolean;termsVersion:string;privacyVersion:string;quantity?:number;ip?:string|null;userAgent?:string|null;
 }
 const hashNullable=(value:string|null|undefined)=>value?createHash("sha256").update(value).digest("hex"):null;
-const isValidEmail=(value:unknown):value is string=>typeof value==="string"&&new RegExp("^[^\\\\s@]+@[^\\\\s@]+\\\\.[^\\\\s@]+$").test(value);
+const isValidEmail=(value:unknown):value is string=>{
+  if(typeof value!=="string"||value!==value.trim()||value.includes(" "))return false;
+  const at=value.indexOf("@");
+  const domain=value.slice(at+1);
+  return at>0&&at===value.lastIndexOf("@")&&domain.length>=3&&domain.includes(".")&&!domain.startsWith(".")&&!domain.endsWith(".");
+};
 function productionLike():boolean {
   const cfg=config();
   return cfg.NODE_ENV==="production"||cfg.ISABELLA_RUNTIME_MODE==="production"||cfg.ISABELLA_RUNTIME_MODE==="staging";
