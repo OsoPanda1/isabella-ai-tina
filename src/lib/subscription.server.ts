@@ -115,7 +115,6 @@ export const ISABELLA_PLANS: IsabellaPlan[] = [
     dailyImages: 1000,
     dailyVoiceSeconds: 86400,
     maxAgentSessions: 100,
-    stripePriceEnv: "STRIPE_PRICE_ENTERPRISE_MONTHLY",
     features: [
       "Tenant dedicado",
       "SLA comercial",
