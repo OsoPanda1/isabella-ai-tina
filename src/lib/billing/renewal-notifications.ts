@@ -74,7 +74,7 @@ export async function dispatchDueRenewalNotices(): Promise<RenewalDispatchResult
   const cfg = config();
   const hasResend = Boolean(cfg.RESEND_API_KEY && cfg.BILLING_FROM_EMAIL);
   const hasWebhook = Boolean(cfg.BILLING_NOTIFICATION_WEBHOOK_URL && cfg.BILLING_NOTIFICATION_WEBHOOK_SECRET);
-  if (!cfg.BILLING_CRON_TOKEN || (!hasResend && !hasWebhook)) {
+  if (!cfg.BILLING_CRON_TOKEN || !cfg.BILLING_WORKER_DATABASE_URL || (!hasResend && !hasWebhook)) {
     return { attempted: 0, sent: 0, failed: 0, blocked: "RENEWAL_NOTIFICATION_SERVICE_NOT_CONFIGURED" };
   }
   const stripe = getStripe();
