@@ -27,6 +27,7 @@ function stable(v:unknown):string {
  if(typeof v==="object")return "{"+Object.keys(v as object).sort().map(k=>JSON.stringify(k)+":"+stable((v as Record<string,unknown>)[k])).join(",")+"}";
  throw Error("CAR_UNSUPPORTED_VALUE")
 }
+export const canonicalJson=(v:unknown)=>stable(v);
 export const sha256=(v:string)=>createHash("sha256").update(v).digest("hex");
 export const canonicalHash=(v:unknown)=>sha256(stable(v));
 export const actionHash=(a:CanonicalAction)=>canonicalHash(a);
