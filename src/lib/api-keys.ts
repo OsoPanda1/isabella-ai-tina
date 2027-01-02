@@ -50,6 +50,7 @@ export const API_KEY_SCOPES = [
   "territory:read",
   "billing:read",
   "billing:checkout",
+  "billing:cancel",
   "audit:read",
   "ledger:read",
   "admin:keys",
