@@ -9,7 +9,7 @@ export interface CanonicalAction {
   boundary_context:{visibility_level:DataClass;data_classification:DataClass;egress_allowed:boolean};
   capability_budget:{allowed_sinks:string[];attenuation_level:number};
 }
-export interface ActionProposal { action_id?:string; principal:CanonicalAction["principal"]; target:CanonicalAction["canonical_target"]; payload:unknown; context:CanonicalAction["boundary_context"]; capabilities:CanonicalAction["capability_budget"] }
+export interface ActionProposal { action_id?:string; timestamp_epoch_ms?:number; principal:CanonicalAction["principal"]; target:CanonicalAction["canonical_target"]; payload:unknown; context:CanonicalAction["boundary_context"]; capabilities:CanonicalAction["capability_budget"] }
 export interface PolicySnapshot { version:string; epoch:number; hash:string; allowedAgents:ReadonlySet<string>; allowedOperations:ReadonlySet<string>; requireHumanApproval:boolean }
 export interface Permit { id:string;actionHash:string;policyHash:string;policyEpoch:number;premisesHash:string;subject:string;issuedAt:number;expiresAt:number;nonce:string;signature:string }
 export interface AuditEvent { index:number;timestamp:string;previousHash:string;actionHash:string;policyHash:string;verdict:Verdict;reason:string;outputHash?:string;eventHash:string }
@@ -31,11 +31,11 @@ export const sha256=(v:string)=>createHash("sha256").update(v).digest("hex");
 export const canonicalHash=(v:unknown)=>sha256(stable(v));
 export const actionHash=(a:CanonicalAction)=>canonicalHash(a);
 export function buildCanonicalAction(p:ActionProposal,now=Date.now()):CanonicalAction {
- if(!Number.isSafeInteger(now)||now<0)throw Error("CAR_INVALID_TIMESTAMP");
+ const timestamp=p.timestamp_epoch_ms??now;if(!Number.isSafeInteger(timestamp)||timestamp<0)throw Error("CAR_INVALID_TIMESTAMP");
  if(!p.principal.agent_id||!/^[a-f0-9]{64}$/.test(p.principal.delegation_chain_hash))throw Error("CAR_INVALID_PRINCIPAL");
  if(!p.target.resource_uri||!p.target.operation)throw Error("CAR_INVALID_TARGET");
  if(!Number.isSafeInteger(p.capabilities.attenuation_level)||p.capabilities.attenuation_level<0)throw Error("CAR_INVALID_ATTENUATION");
- return {action_id:p.action_id??randomUUID(),version:"1.0.0",timestamp_epoch_ms:now,principal:p.principal,canonical_target:p.target,payload_hash:canonicalHash(p.payload),boundary_context:p.context,capability_budget:{allowed_sinks:[...p.capabilities.allowed_sinks].sort(),attenuation_level:p.capabilities.attenuation_level}}
+ return {action_id:p.action_id??randomUUID(),version:"1.0.0",timestamp_epoch_ms:timestamp,principal:p.principal,canonical_target:p.target,payload_hash:canonicalHash(p.payload),boundary_context:p.context,capability_budget:{allowed_sinks:[...p.capabilities.allowed_sinks].sort(),attenuation_level:p.capabilities.attenuation_level}}
 }
 export function signPrincipal(a:CanonicalAction,key:KeyObject):CanonicalAction {
  const {authenticity_signature:_sig,...principal}=a.principal;const {principal:_p,...rest}=a;
