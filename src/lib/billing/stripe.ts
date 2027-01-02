@@ -87,7 +87,7 @@ export async function createStripeSubscriptionCheckout(input: {
   let base: URL;
   try {
     base = new URL(cfg.BILLING_CHECKOUT_BASE_URL || cfg.PUBLIC_URL);
-    if (base.protocol !== "https:" && cfg.NODE_ENV === "production") return null;
+    if (base.protocol !== "https:" && (cfg.NODE_ENV === "production" || cfg.ISABELLA_RUNTIME_MODE === "staging" || cfg.ISABELLA_RUNTIME_MODE === "production")) return null;
   } catch {
     return null;
   }
