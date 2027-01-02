@@ -190,6 +190,61 @@ export async function claimDueRenewalNotices(): Promise<DueRenewalNotice[]> {
     client.release();
   }
 }
-export async function markRenewalNotice(input:{noticeId:string;tenantId:string;status:"sent"|"failed";error?:string}):Promise<void>{
+/**
+ * Claims renewals inside the five-day legal notice deadline for fail-safe cancellation.
+ * If no successful notice exists, automatic renewal must be disabled before the next charge.
+ * The unique (subscription, period_end) row is the idempotency key for this operation.
+ */
+export async function claimOverdueRenewalCancellations():Promise<DueRenewalNotice[]>{
+ const pool=getBillingWorkerPool();
+ if(!pool)throw new Error("BILLING_WORKER_DATABASE_URL_NOT_CONFIGURED");
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  await client.query("SET LOCAL ROLE isabella_billing_worker");
+  const due=await client.query(
+   "SELECT s.* FROM isabella_subscriptions s " +
+   "WHERE s.status IN ('active','trialing') AND s.cancel_at_period_end=false " +
+   "AND s.stripe_customer_id IS NOT NULL AND s.current_period_end>NOW() " +
+   "AND s.current_period_end<NOW()+INTERVAL '5 days' " +
+   "AND NOT EXISTS (SELECT 1 FROM isabella_billing_renewal_notices n " +
+   "WHERE n.stripe_subscription_id=s.stripe_subscription_id AND n.period_end=s.current_period_end " +
+   "AND n.status IN ('sent','cancelled')) " +
+   "ORDER BY s.current_period_end ASC LIMIT 500",
+  );
+  const claimed:DueRenewalNotice[]=[];
+  for(const row of due.rows){
+   const notice=await client.query(
+    "INSERT INTO isabella_billing_renewal_notices " +
+    "(tenant_id,user_id,stripe_subscription_id,period_end,status,attempts,last_error,created_at,updated_at) " +
+    "VALUES($1,$2,$3,$4,'cancel_pending',0,'RENEWAL_NOTICE_NOT_CONFIRMED_BEFORE_FIVE_DAY_DEADLINE',NOW(),NOW()) " +
+    "ON CONFLICT(stripe_subscription_id,period_end) DO UPDATE SET " +
+    "status='cancel_pending',attempts=isabella_billing_renewal_notices.attempts+1," +
+    "last_error='RENEWAL_NOTICE_NOT_CONFIRMED_BEFORE_FIVE_DAY_DEADLINE',updated_at=NOW() " +
+    "WHERE isabella_billing_renewal_notices.status='failed' " +
+    "OR (isabella_billing_renewal_notices.status='pending' AND isabella_billing_renewal_notices.updated_at<NOW()-INTERVAL '10 minutes') " +
+    "OR (isabella_billing_renewal_notices.status='cancel_pending' AND isabella_billing_renewal_notices.updated_at<NOW()-INTERVAL '10 minutes') " +
+    "RETURNING id",
+    [row.tenant_id,row.user_id,row.stripe_subscription_id,row.current_period_end],
+   );
+   if(!notice.rows[0])continue;
+   claimed.push({
+    noticeId:String(notice.rows[0].id),tenantId:String(row.tenant_id),userId:String(row.user_id),
+    planId:normalizePlanId(row.plan_id),billingInterval:row.billing_interval as BillingInterval,
+    amountMinor:Number(row.amount_minor),currency:String(row.currency),quantity:Number(row.quantity),
+    stripeCustomerId:String(row.stripe_customer_id),stripeSubscriptionId:String(row.stripe_subscription_id),
+    currentPeriodEnd:new Date(String(row.current_period_end)).toISOString(),
+   });
+  }
+  await client.query("COMMIT");
+  return claimed;
+ }catch(error){
+  await client.query("ROLLBACK").catch(()=>undefined);
+  throw error;
+ }finally{
+  client.release();
+ }
+}
+export async function markRenewalNotice(input:{noticeId:string;tenantId:string;status:"sent"|"failed"|"cancelled";error?:string}):Promise<void>{
  await withTenant(input.tenantId,async(client)=>{await client.query("UPDATE isabella_billing_renewal_notices SET status=$1,sent_at=CASE WHEN $1='sent' THEN NOW() ELSE sent_at END,last_error=$2,updated_at=NOW() WHERE id=$3 AND tenant_id=$4",[input.status,input.error?.slice(0,500)??null,input.noticeId,input.tenantId])});
 }
