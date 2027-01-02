@@ -21,8 +21,8 @@ export interface ActionRuntime {
  permitSigningKey:KeyObject;principalKeys:ReadonlyMap<string,KeyObject>;execute(a:CanonicalAction,payload:unknown):Promise<unknown>;ttlMs?:number
 }
 function stable(v:unknown):string {
- if(v===null||typeof v==="string"||typeof v==="boolean")return JSON.stringify(v);
- if(typeof v==="number"){if(!Number.isFinite(v))throw Error("CAR_NON_FINITE_NUMBER");return JSON.stringify(v)}
+ if(v===null||typeof v==="string"||typeof v==="boolean")return JSON.stringify(v) ?? "null";
+ if(typeof v==="number"){if(!Number.isFinite(v))throw Error("CAR_NON_FINITE_NUMBER");return JSON.stringify(v) ?? "null"}
  if(Array.isArray(v))return "["+v.map(stable).join(",")+"]";
  if(typeof v==="object")return "{"+Object.keys(v as object).sort().map(k=>JSON.stringify(k)+":"+stable((v as Record<string,unknown>)[k])).join(",")+"}";
  throw Error("CAR_UNSUPPORTED_VALUE")
