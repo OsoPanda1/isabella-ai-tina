@@ -53,6 +53,7 @@ BEGIN
     CREATE ROLE isabella_billing_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
   END IF;
 END $;
+GRANT USAGE ON SCHEMA public TO isabella_billing_worker;
 GRANT SELECT ON isabella_subscriptions TO isabella_billing_worker;
 GRANT SELECT, INSERT, UPDATE ON isabella_billing_renewal_notices TO isabella_billing_worker;
 
