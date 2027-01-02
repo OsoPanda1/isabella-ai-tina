@@ -42,7 +42,7 @@ export function subscriptionCheckoutReadiness(planId:CanonicalPlanId,interval:Bi
   const cfg=config();
   if(!String(cfg[price.envVar as keyof typeof cfg]??"").trim())return {ready:false,code:"STRIPE_PRICE_NOT_CONFIGURED"};
   if(!cfg.STRIPE_SECRET_KEY||!cfg.STRIPE_WEBHOOK_SECRET)return {ready:false,code:"STRIPE_NOT_CONFIGURED"};
-  if(productionLike()&&(!cfg.STRIPE_AUTOMATIC_TAX_ENABLED||!cfg.RESEND_API_KEY||!isValidEmail(cfg.BILLING_FROM_EMAIL)||!cfg.BILLING_CRON_TOKEN||!cfg.BILLING_WORKER_DATABASE_URL))
+  if(productionLike()&&(!cfg.STRIPE_AUTOMATIC_TAX_ENABLED||!cfg.RESEND_API_KEY||!isValidEmail(cfg.BILLING_FROM_EMAIL)||!cfg.BILLING_CRON_TOKEN||!cfg.BILLING_WORKER_DATABASE_URL||!cfg.BILLING_LEGAL_REVIEW_APPROVED))
     return {ready:false,code:"BILLING_COMPLIANCE_GATES_NOT_CONFIGURED"};
   if(!cfg.DATABASE_URL)return {ready:false,code:"BILLING_DATABASE_NOT_CONFIGURED"};
   return {ready:true};
