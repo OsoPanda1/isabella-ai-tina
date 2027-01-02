@@ -523,6 +523,7 @@ export const Route = createFileRoute("/api/billing")({
             // an invoice cannot grant synthetic credits or write an unverified legacy plan.
             const canonicalSubscriptionEvents = new Set([
               "checkout.session.completed",
+              "checkout.session.expired",
               "customer.subscription.created",
               "customer.subscription.updated",
               "customer.subscription.deleted",
