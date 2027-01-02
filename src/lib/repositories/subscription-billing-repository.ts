@@ -62,7 +62,22 @@ export async function getSubscriptionForUser(tenantId:string,userId:string):Prom
  return withTenant(tenantId,async(client)=>{const result=await client.query("SELECT * FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC LIMIT 1",[tenantId,userId]);return result.rows[0]?mapSubscription(result.rows[0]):null});
 }
 export async function hasOpenSubscription(tenantId:string,userId:string):Promise<boolean>{
- return withTenant(tenantId,async(client)=>{const result=await client.query("SELECT 1 FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND status IN ('active','trialing','past_due','incomplete') AND (current_period_end IS NULL OR current_period_end>NOW()) LIMIT 1",[tenantId,userId]);return result.rowCount===1});
+ return withTenant(tenantId,async(client)=>{
+  // Expire abandoned checkout attempts to release the partial unique index.
+  await client.query(
+   "UPDATE isabella_subscriptions SET status='incomplete_expired',ended_at=COALESCE(ended_at,NOW()),updated_at=NOW() " +
+   "WHERE tenant_id=$1 AND user_id=$2 AND status='incomplete' AND created_at<NOW()-INTERVAL '1 day'",
+   [tenantId,userId],
+  );
+  const result=await client.query(
+   "SELECT 1 FROM isabella_subscriptions WHERE tenant_id=$1 AND user_id=$2 AND " +
+   "((status IN ('active','trialing') AND current_period_end>NOW()) " +
+   "OR (status='incomplete' AND (current_period_end IS NULL OR current_period_end>NOW())) " +
+   "OR (status='past_due' AND past_due_since>NOW()-INTERVAL '3 days')) LIMIT 1",
+   [tenantId,userId],
+  );
+  return result.rowCount===1;
+ });
 }
 export async function recordSubscriptionConsent(input:{
  tenantId:string;userId:string;planId:CanonicalPlanId;interval:BillingInterval;amountMinor:number;currency:string;quantity:number;
