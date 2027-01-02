@@ -5,12 +5,12 @@ import { normalizePlanId, type BillingInterval, type CanonicalPlanId, type Durab
 export interface SubscriptionRecord {
   id:string;tenantId:string;userId:string;planId:CanonicalPlanId;billingInterval:BillingInterval;status:DurableSubscriptionStatus;
   currency:string;amountMinor:number;quantity:number;stripeCustomerId:string|null;stripeSubscriptionId:string;stripePriceId:string;
-  currentPeriodStart:string|null;currentPeriodEnd:string|null;cancelAtPeriodEnd:boolean;
+  currentPeriodStart:string|null;currentPeriodEnd:string|null;cancelAtPeriodEnd:boolean;pastDueSince:string|null;
 }
 export interface StripeSubscriptionUpsert {
   tenantId:string;userId:string;planId:CanonicalPlanId;billingInterval:BillingInterval;status:DurableSubscriptionStatus;
   currency:string;amountMinor:number;quantity:number;stripeCustomerId:string|null;stripeSubscriptionId:string;stripePriceId:string;
-  currentPeriodStart:Date|null;currentPeriodEnd:Date|null;cancelAtPeriodEnd:boolean;canceledAt:Date|null;endedAt:Date|null;
+  currentPeriodStart:Date|null;currentPeriodEnd:Date|null;cancelAtPeriodEnd:boolean;canceledAt:Date|null;endedAt:Date|null;pastDueSince:Date|null;
 }
 async function withTenant<T>(tenantId:string,work:(client:PoolClient)=>Promise<T>):Promise<T>{
   const pool=getPgPool();if(!pool)throw new Error("SUBSCRIPTION_DATABASE_UNAVAILABLE");
