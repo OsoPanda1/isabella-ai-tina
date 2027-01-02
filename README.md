@@ -72,6 +72,34 @@ Recibo de resultado + outbox idempotente + auditoría
 
 Esta tabla describe solamente el alcance Genesis de esta rama. No debe interpretarse como inventario completo de todos los módulos preexistentes del repositorio.
 
+## Suscripciones, planes y rendimiento
+
+La rama incorpora un catálogo canónico de Isabella Free, Plus, Devs, VIP, Enterprise y Custom en src/lib/billing/subscription-catalog.ts. Plus, Devs y VIP tienen importes mensuales, trimestrales y anuales en centavos USD; Enterprise queda en contratación institucional hasta completar multi-seat, y Custom requiere contrato. La interfaz está en src/components/Billing/SubscriptionPlans.tsx y sustituye el selector comercial legado.
+
+### Autoridad de cobro
+
+- Checkout auto-servicio: POST /api/v1/billing/checkout, con identidad autenticada, consentimiento explícito a renovación, versión de términos/privacidad, idempotency key y Stripe Price ID creado previamente.
+- Autoridad del plan: src/lib/repositories/subscription-billing-repository.ts. Un campo plan del token, una redirección exitosa o una fila legacy no demuestran pago. La suscripción verificada por webhook de Stripe determina el plan activo.
+- Cancelación propia: POST /api/v1/billing/cancel; desactiva la renovación futura y devuelve el fin del período.
+- Avisos de renovación: endpoint protegido /api/v1/billing/renewal-notices y tarea diaria en vercel.json. La entrega necesita proveedor de correo configurado y probado.
+- Persistencia: las migraciones 20270102010000_subscription_billing_v1.sql y 20270102020000_billing_open_subscription_index.sql crean la autoridad de suscripción, evidencia de consentimiento, cola de avisos y RLS. La configuración del trabajador transversal está en docs/commerce/BILLING_WORKER_DATABASE_SETUP.md.
+- Política comercial y base comparativa: docs/commerce/SUBSCRIPTION_PRICING_AND_BASIS.md. Las condiciones y el aviso de privacidad son borradores; no son asesoría legal ni un contrato definitivo.
+
+### Puertas de producción
+
+El cobro de producción queda bloqueado si faltan Price IDs, STRIPE_SECRET_KEY, firma webhook, PostgreSQL, configuración de Stripe Tax, trabajador de avisos, remitente de correo verificado o aprobación legal explícita. BILLING_LEGAL_REVIEW_APPROVED debe permanecer false hasta completar la revisión por asesoría mexicana. El checkout no crea precios dinámicos ni otorga acceso por la URL de retorno.
+
+### Optimización de ejecución incorporada en esta rama
+
+- Límite distribuido: Redis ejecuta INCR, EXPIRE y TTL en un único script Lua atómico, reduciendo viajes HTTP y evitando la carrera entre incremento y expiración.
+- Persistencia de cuotas: reutiliza el pool PostgreSQL canónico y memoriza la inicialización de esquema por proceso.
+- Entitlements: la resolución de suscripción y diagnóstico legacy usa una sola consulta, con RLS por tenant.
+- Inferencia: SDK Gemini cargado bajo demanda, cliente reutilizado en solicitudes calientes, timeouts explícitos y cascada de modelos con presupuesto de espera acotado.
+- Router MoE: comprobaciones independientes de autorización de modelos concurrentes, conservando las puertas de producción.
+- Frontend: la vista de suscripciones usa superficies perladas/platinadas con acentos dorados y una sola implementación de catálogo; las animaciones importan desde motion/react.
+
+Estos son cambios de código, no benchmarks certificados. Las ejecuciones de CI observadas para la rama devolvieron startup_failure y no acreditan typecheck, pruebas, build, aislamiento de tenants ni despliegue. Antes de publicar, ejecutar los comandos del manifiesto y registrar el SHA exacto y sus resultados. La instalación de credenciales, migraciones, Stripe Tax, DNS de correo y aprobación jurídica no se realizan automáticamente mediante el repositorio.
+
 ## Stack y comandos
 
 El manifiesto declara Node.js 24.x, pnpm 10.34.5, TypeScript, Vite/TanStack Start, React, Vitest, PostgreSQL/Prisma/Drizzle y adaptadores de inferencia. Los comandos canónicos se obtienen de `package.json`; antes de declarar una ejecución hay que usar el lockfile y la versión de Node fijada en el repositorio.
