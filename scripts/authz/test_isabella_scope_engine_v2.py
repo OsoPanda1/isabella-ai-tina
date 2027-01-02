@@ -141,4 +141,28 @@ audit = auth.audit(d)
 assert "eventDigest" in audit
 assert audit["eventType"] == "isabella.authorization.decision"
 
+# 16. Catalog integrity — tampering with scopes invalidates the canonical digest
+tampered_catalog = dict(catalog)
+tampered_catalog["scopes"] = list(catalog["scopes"]) + [{
+    "scope": "billing:fake",
+    "minimumRole": "citizen",
+    "assurance": "local",
+    "tenantBound": True,
+    "requiresStepUp": False,
+    "requiresDualControl": False,
+    "risk": "low",
+    "category": "billing",
+}]
+tampered_auth = ScopeAuthorizer(tampered_catalog)
+try:
+    tampered_auth.authorize(claims(), "memory:read", resource_tenant="tenant-a", now=now)
+    raise AssertionError("catalog digest mismatch expected")
+except AuthorizationError as e:
+    assert e.code == "CATALOG_DIGEST_MISMATCH"
+
+# 17. Subscription scopes remain explicitly registered in the signed catalog
+assert "billing:read" in auth.scope_map
+assert "billing:checkout" in auth.scope_map
+assert "billing:cancel" in auth.scope_map
+
 print("All Isabella Scope Engine v2 smoke tests passed.")
