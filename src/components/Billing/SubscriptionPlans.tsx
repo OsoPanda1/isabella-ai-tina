@@ -190,7 +190,7 @@ export const SubscriptionPlans: React.FC<SubscriptionPlansProps> = ({ locale = "
     setLoad(previous => ({ status: "loading", data: previous.data, error: null }));
     const loadPlans = async () => {
       try {
-        const response = await authFetch("/api/v1/billing/plans", { signal: controller.signal, headers: { Accept: "application/json" } });
+        const response = await authFetch("/api/billing?action=subscription-plans", { signal: controller.signal, headers: { Accept: "application/json" } });
         if (!response.ok) throw new Error("billing_http_" + response.status);
         const parsed = parseBilling(await response.json() as unknown);
         if (!parsed) throw new Error("billing_invalid_payload");
@@ -215,7 +215,7 @@ export const SubscriptionPlans: React.FC<SubscriptionPlansProps> = ({ locale = "
     setSubmitting(true); setActionError(""); setActionMessage("");
     try {
       const idempotencyKey = window.crypto.randomUUID();
-      const response = await authFetch("/api/v1/billing/checkout", {
+      const response = await authFetch("/api/billing?action=subscription-checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": idempotencyKey },
         body: JSON.stringify({
@@ -246,7 +246,7 @@ export const SubscriptionPlans: React.FC<SubscriptionPlansProps> = ({ locale = "
     if (canceling || !currentSub || currentSub.cancelAtPeriodEnd) return;
     setCanceling(true); setActionError(""); setActionMessage("");
     try {
-      const response = await authFetch("/api/v1/billing/cancel", {
+      const response = await authFetch("/api/billing?action=subscription-cancel", {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: "{}",
       });
       const payload = await response.json() as { ok?: boolean; cancelAt?: string | null; alreadyCanceled?: boolean; error?: { message?: string } };
