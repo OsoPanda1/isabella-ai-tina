@@ -39,7 +39,7 @@ Los precios y paquetes de terceros pueden cambiar, depender de país/plataforma,
 10. No se declara cumplimiento legal certificado. Asesoría mexicana debe revisar términos, impuestos, privacidad, reembolsos y atención antes de habilitar cobros.
 
 ## Requisitos para activar producción
-- Stripe Price IDs para cada combinación de plan e intervalo auto-serve.
+- Stripe Price IDs para las 9 combinaciones auto-serve de Plus, Devs y VIP (mensual, trimestral y anual). Enterprise y Custom no usan checkout automático.
 - Stripe Tax configurado y STRIPE_AUTOMATIC_TAX_ENABLED=true.
 - STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET y BILLING_CHECKOUT_BASE_URL configurados.
 - BILLING_NOTIFICATION_WEBHOOK_URL, BILLING_NOTIFICATION_WEBHOOK_SECRET y BILLING_CRON_TOKEN con receptor real de avisos.
