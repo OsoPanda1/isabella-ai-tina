@@ -1,5 +1,4 @@
 -- Isabella subscription authority v1. Stripe webhooks are the only external payment authority.
-BEGIN;
 CREATE TABLE IF NOT EXISTS isabella_subscriptions (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id text NOT NULL,user_id text NOT NULL,
  plan_id text NOT NULL CHECK(plan_id IN ('free','plus','devs','premium','vip','enterprise','custom')),
@@ -58,7 +57,7 @@ ALTER TABLE isabella_checkout_leases FORCE ROW LEVEL SECURITY;
 DO $worker_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isabella_billing_worker') THEN
-    CREATE ROLE isabella_billing_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION;
+    EXECUTE 'CREATE ROLE isabella_billing_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION';
   END IF;
 END $worker_role$;
 GRANT USAGE ON SCHEMA public TO isabella_billing_worker;
@@ -82,4 +81,3 @@ CREATE POLICY isabella_checkout_leases_tenant_policy ON isabella_checkout_leases
  USING (tenant_id = current_setting('app.tenant_id', true))
  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-COMMIT;
